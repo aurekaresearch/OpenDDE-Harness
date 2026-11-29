@@ -33,7 +33,8 @@ def test_sources_only_prepares_pinned_checkouts_without_models(tmp_path, monkeyp
         compute_assets, "prepare", lambda *a, **k: (_ for _ in ()).throw(AssertionError("model preparation"))
     )
     compute_assets.prepare_sources(tmp_path)
-    assert {path.name for _, _, path in calls} == {"opendde", "ligandmpnn", "plip", "foldmason"}
+    assert {path.name for _, _, path in calls} == {"ligandmpnn", "plip", "foldmason"}
+    assert (tmp_path / "external/opendde/runner/inference.py").is_file()
     revisions = compute_assets.source_revisions(tmp_path / "docker/versions.env")
     for _, revision, path in calls:
         expected = (
@@ -72,7 +73,7 @@ def test_weights_layout_lists_only_the_tools_the_mode_needs(tmp_path):
         tmp_path / "harness",
         tmp_path / "opendde",
         with_opendde=True,
-        checkpoint="opendde_abag.pt",
+        checkpoint="opendde_v2.pt",
         translate=lambda en, zh: zh,
     )
     assert api.splitlines() == [
@@ -82,7 +83,7 @@ def test_weights_layout_lists_only_the_tools_the_mode_needs(tmp_path):
     ]
     assert local.splitlines()[:3] == [
         f"OpenDDE 数据（OPENDDE_ROOT_DIR）： {tmp_path / 'opendde'}",
-        "  checkpoint/opendde_abag.pt, common/",
+        "  checkpoint/opendde_v2.pt, common/",
         f"Harness 工具权重（OPENDDE_HARNESS_WEIGHTS_DIR）： {tmp_path / 'harness'}",
     ]
 
@@ -101,10 +102,12 @@ def test_opendde_root_precedence(tmp_path, monkeypatch):
     assert compute_assets.opendde_root({"opendde_data": str(tmp_path / "saved")}) == (tmp_path / "saved").resolve()
 
 
-@pytest.mark.parametrize("additional", [(), ("opendde_abag.pt",)])
+@pytest.mark.parametrize("additional", [(), ("opendde_v2.pt",)])
 def test_local_preparation_uses_both_roots(tmp_path, monkeypatch, additional):
     weights, data = tmp_path / "harness", tmp_path / "opendde"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    (data / "checkpoint").mkdir(parents=True)
+    (data / "checkpoint/opendde_v2.pt").write_bytes(b"local fixture")
     downloads = []
 
     def download(destination_root, asset, *, bar=None):
@@ -117,24 +120,24 @@ def test_local_preparation_uses_both_roots(tmp_path, monkeypatch, additional):
     monkeypatch.setattr(compute_assets, "download_asset", download)
     state = compute_assets.prepare(
         weights,
-        "opendde.pt",
+        "opendde_v2.pt",
         tmp_path / "state.json",
         opendde_root=data,
         with_opendde=True,
         additional_checkpoints=additional,
     )
     assert state["root"] == str(weights) and state["opendde_root"] == str(data)
-    assert state["paths"]["opendde_checkpoint"] == str(data / "checkpoint/opendde.pt")
+    assert state["paths"]["opendde_checkpoint"] == str(data / "checkpoint/opendde_v2.pt")
     assert state["paths"]["weights_dir"] == str(weights)
-    assert (data / "checkpoint/opendde.pt").is_file() and (data / "common/components.cif").is_file()
+    assert (data / "checkpoint/opendde_v2.pt").is_file() and (data / "common/components.cif").is_file()
     assert (weights / "soluble_mpnn/solublempnn_v_48_020.pt").is_file()
     assert not (weights / "checkpoint").exists() and not (data / "soluble_mpnn").exists()
     assert len((weights / "SHA256SUMS").read_text().splitlines()) == 6
-    assert len((data / "SHA256SUMS").read_text().splitlines()) == 5 + len(additional)
-    assert (data / "checkpoint/opendde_abag.pt").exists() == bool(additional)
+    assert len((data / "SHA256SUMS").read_text().splitlines()) == 4
+    assert (data / "checkpoint/opendde_v2.pt") not in downloads
     assert downloads.count(data / "common/components.cif") == 1
     # Prepared with the general checkpoint, so inspect the same one rather than the default.
-    report = compute_assets.inspect_assets(weights, opendde_root=data, with_opendde=True, checkpoint="opendde.pt")
+    report = compute_assets.inspect_assets(weights, opendde_root=data, with_opendde=True, checkpoint="opendde_v2.pt")
     assert report["opendde_root"] == str(data)
     assert all(item["error"] != "missing or empty" for item in report["files"])
     assert {
@@ -229,7 +232,7 @@ def test_model_preparation_preserves_populated_destination(tmp_path):
     assert list(tmp_path.iterdir()) == [existing]
 
 
-@pytest.mark.parametrize("checkpoint_name", [None, "opendde.pt", "custom checkpoint.pt"])
+@pytest.mark.parametrize("checkpoint_name", [None, "opendde_v2.pt", "custom checkpoint.pt"])
 def test_model_staging_preserves_checkpoint_name_and_checksums(tmp_path, checkpoint_name):
     scripts = tmp_path / "docker"
     scripts.mkdir()
@@ -244,7 +247,7 @@ def test_model_staging_preserves_checkpoint_name_and_checksums(tmp_path, checkpo
         path.write_bytes(data)
         manifest.append(f"{hashlib.sha256(data).hexdigest()}  {asset.relative_path}")
     (scripts / "model-checksums.sha256").write_text("\n".join(manifest) + "\n")
-    name = checkpoint_name or "opendde_abag.pt"
+    name = checkpoint_name or "opendde_v2.pt"
     checkpoint = source / "checkpoint" / name
     checkpoint.parent.mkdir()
     checkpoint.write_bytes(b"local checkpoint")
@@ -407,7 +410,7 @@ def test_shared_only_preparation_uses_requested_root(tmp_path, monkeypatch):
     monkeypatch.setattr(compute_assets, "download_asset", download)
     root.mkdir()
     (root / "SHA256SUMS").write_text("stale  removed/file\n")
-    state = compute_assets.prepare(root, "opendde.pt", tmp_path / "state.json", with_opendde=False)
+    state = compute_assets.prepare(root, "opendde_v2.pt", tmp_path / "state.json", with_opendde=False)
     assert state["paths"] == {"weights_dir": str(root)}
     assert state["checkpoint"] is None
     assert not unrelated.exists()
@@ -425,7 +428,7 @@ def test_asset_inspection_is_mode_aware_and_detects_corruption(tmp_path, monkeyp
     shared = compute_assets.Asset(
         "soluble_mpnn/test.pt", "https://example.invalid", hashlib.sha256(data).hexdigest(), len(data)
     )
-    local = compute_assets.Asset("checkpoint/opendde.pt", "https://example.invalid", "a" * 64, len(data))
+    local = compute_assets.Asset("checkpoint/opendde_v2.pt", "https://example.invalid", "a" * 64, len(data))
     monkeypatch.setattr(compute_assets, "shared_asset_plan", lambda: [shared])
     monkeypatch.setattr(compute_assets, "asset_plan", lambda _: [local])
     path = tmp_path / shared.relative_path
@@ -446,14 +449,14 @@ def test_asset_inspection_is_mode_aware_and_detects_corruption(tmp_path, monkeyp
     assert verified["files"][0]["error"] == "SHA256 mismatch"
 
 
-def test_the_default_checkpoint_is_the_antibody_one():
+def test_the_default_checkpoint_is_the_rc_checkpoint():
     """This harness designs antibodies; the general checkpoint stays available by name."""
     from opendde_harness.cli import compute_assets
     from opendde_harness.plugin.protein_design.core.asset_paths import DEFAULT_CHECKPOINT
 
-    assert DEFAULT_CHECKPOINT == "opendde_abag.pt"
-    assert set(compute_assets.CHECKPOINTS) == {"opendde.pt", "opendde_abag.pt"}
-    assert compute_assets.asset_plan(DEFAULT_CHECKPOINT)[0].relative_path == "checkpoint/opendde_abag.pt"
+    assert DEFAULT_CHECKPOINT == "opendde_v2.pt"
+    assert set(compute_assets.CHECKPOINTS) == {"opendde_v2.pt"}
+    assert compute_assets.asset_plan(DEFAULT_CHECKPOINT)[0].relative_path == "checkpoint/opendde_v2.pt"
 
 
 def test_the_assets_module_loads_under_the_container_runtime():

@@ -199,6 +199,8 @@ def terminal_selection(mode):
             return SimpleNamespace(job_id="fold")
 
         async def wait_fold(self, *args, **kwargs):
+            assert kwargs["timeout"] is None
+            assert kwargs["stop_event"] is stop
             return SimpleNamespace(
                 error=None,
                 result={
@@ -310,3 +312,33 @@ def test_deterministic_fallback_has_stable_contiguous_ranks_for_multiple_rejecti
         strategy_summary="Fallback",
     )
     assert [item["rank"] for item in result["decisions"]] == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("design_type", ["antibody", "minibinder"])
+def test_short_id_aliases_resolve_to_canonical_candidate_ids(design_type):
+    class Session:
+        async def run(self, profile, prompt, **kwargs):
+            payload = json.loads(prompt)
+            evidence = payload["candidate_evidence"]
+            assert [item["short_id"] for item in evidence] == ["C001", "C002", "C003"]
+            result = selection([evidence[2]["short_id"], evidence[0]["short_id"]])
+            kwargs["output_validator"](result)
+            return result
+
+    long_candidates = [
+        Candidate(
+            candidate_id=f"c009{i}_cycle_9{i}_mut_00{i}__mpnn_01",
+            sequence="ACDEFGHIKL"[:-1] + aa,
+            objective=float(i),
+            structure_path=f"{i}.pdb",
+            metrics={"iptm": 0.7 + i * 0.05},
+        )
+        for i, aa in enumerate("LMN", 1)
+    ]
+    phases = ProteinDesignPhases(Session(), None, None, catalog=SimpleNamespace(select=lambda _: []))
+    config = WorkflowConfig(target="T", design_type=design_type, post_filter_top_k=2)
+    output = asyncio.run(phases.post_filter_run(config, long_candidates, AnalyzeAgentOutput(downstream_header="test")))
+    assert [item.candidate_id for item in output.decisions] == [
+        long_candidates[2].candidate_id,
+        long_candidates[0].candidate_id,
+    ]

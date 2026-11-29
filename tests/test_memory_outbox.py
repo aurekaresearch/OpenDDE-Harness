@@ -361,3 +361,17 @@ def test_a_partial_trailing_line_from_a_crashed_append_is_skipped(tmp_path):
         f.write('{"seq": 2, "turn_id": "t2", "sess')
 
     assert [e.turn_id for e in outbox.pending()] == ["t1"]
+
+
+async def test_paused_extraction_keeps_new_turn_pending_until_start(tmp_path):
+    backend = Backend()
+    loop = _loop(tmp_path, backend)
+    loop.pause_extraction_drain()
+    loop._queue_extraction(KEY, [{"role": "user", "content": "pending"}], turn_id="t", generation=0, closing=True)
+    await loop.drain_backend_stores()
+    assert len(loop.outbox.pending()) == 1
+    assert not backend.calls
+    loop.start_extraction_drain()
+    await loop.drain_backend_stores()
+    assert backend.calls == [(KEY, 1)]
+    assert not loop.outbox.pending()

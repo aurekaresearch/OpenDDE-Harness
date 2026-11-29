@@ -40,7 +40,7 @@ NVIDIA_SMI_EXECUTABLE = shutil.which("nvidia-smi") or "/usr/bin/nvidia-smi"
 DOCKER_CONTROL_TIMEOUT_SECONDS = 30
 
 OPENDDE_BACKEND = "opendde"
-DEFAULT_OPENDDE_MODEL_NAME = "opendde_v1"
+DEFAULT_OPENDDE_MODEL_NAME = "opendde_v2"
 OPENDDE_CHECKPOINT_CONTAINER_DIR = "/workspace/opendde_checkpoint"
 LOCAL_FOLD_EXECUTION_MODE = "local"
 API_FOLD_EXECUTION_MODE = "api"
@@ -206,6 +206,8 @@ class FoldConfig:
         self.seeds = resolve_fold_seeds(self.seeds)
         mode = normalize_execution_mode(self.execution_mode)
         self.execution_mode = mode
+        if mode != API_FOLD_EXECUTION_MODE and self.cp_degree > 1:
+            raise ValueError("OpenDDE v2 RC supports job sharding only. Set fold.cp_degree=1 for built-in folding.")
         self.device = str(self.device or os.environ.get("OPENDDE_HARNESS_COMPUTE_DEVICE", "auto")).strip().lower()
         if mode != API_FOLD_EXECUTION_MODE and str(self.gpus).strip() == "none":
             if self.device.startswith("cuda"):
@@ -233,11 +235,28 @@ class FoldConfig:
                 raise ValueError("fold.api_stalled_poll_limit must be at least one")
 
 
+class _BatchProgress:
+    """Renew a terminal batch's wait when OpenDDE publishes new seed outputs."""
+
+    def __init__(self, run_dir: Path):
+        self.output = run_dir / "output"
+        self.completed = 0
+
+    def advanced(self) -> bool:
+        # The RC publishes each input/seed predictions directory by atomic rename.
+        completed = sum(1 for path in self.output.glob("*/seed_*/predictions") if path.is_dir())
+        if completed <= self.completed:
+            return False
+        self.completed = completed
+        logger.info("Terminal refold published %d seed outputs; extending batch wait", completed)
+        return True
+
+
 class StructurePredictor:
     """Run OpenDDE structure predictions through the configured execution mode."""
 
     IMAGE_ENV_VAR = "STRUCTPRED_IMAGE_OPENDDE"
-    DEFAULT_IMAGE = "opendde:latest"
+    DEFAULT_IMAGE = "opendde:py314"
 
     def __init__(self, config: FoldConfig):
         """
@@ -321,11 +340,11 @@ class StructurePredictor:
 
     def _get_opendde_checkpoint_args(self) -> tuple[Optional[str], List[str]]:
         """Return container checkpoint path and Docker mount args for OpenDDE."""
-        checkpoint_path = self.config.checkpoint_path or os.environ.get("STRUCTPRED_OPENDDE_CHECKPOINT_PATH")
-        if not checkpoint_path:
-            return None, []
+        from opendde_harness.plugin.protein_design.core.asset_paths import resolve_checkpoint
 
-        host_path = Path(checkpoint_path).expanduser().resolve()
+        host_path = resolve_checkpoint(explicit=self.config.checkpoint_path).resolve()
+        if host_path.name in {"opendde_abag.pt", "opendde.pt"}:
+            raise RuntimeError("The built-in folding model requires the OpenDDE v2 checkpoint")
         if not host_path.is_file():
             raise RuntimeError(
                 f"OpenDDE checkpoint does not exist: {host_path}. "
@@ -339,10 +358,7 @@ class StructurePredictor:
         return container_path, ["-v", f"{host_path}:{container_path}:ro"]
 
     def _get_opendde_model_name(self) -> str:
-        """Return OpenDDE model config name, allowing checkpoint-specific overrides."""
-        model_name = os.environ.get("STRUCTPRED_OPENDDE_MODEL_NAME", "").strip()
-        if model_name:
-            return model_name
+        """Use the configuration that matches the bundled RC checkpoint."""
         return DEFAULT_OPENDDE_MODEL_NAME
 
     def _get_image(self) -> str:
@@ -356,6 +372,8 @@ class StructurePredictor:
         sequences_list: List[Dict[str, Any]],
         output_dir: Optional[Path] = None,
         dry_run: bool = False,
+        *,
+        progress_based_wait: bool = False,
     ) -> List[FoldResult]:
         """
         Run batch structure prediction for multiple sequences.
@@ -373,7 +391,7 @@ class StructurePredictor:
             output_dir = base_dir / "fold"
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
-        return self._predict_batch_opendde(sequences_list, output_dir, dry_run)
+        return self._predict_batch_opendde(sequences_list, output_dir, dry_run, progress_based_wait=progress_based_wait)
 
     def _uses_persistent_worker(self) -> bool:
         """Return whether this backend can reuse a resident multi-GPU model."""
@@ -694,7 +712,9 @@ class StructurePredictor:
             time.sleep(1.0)
         raise TimeoutError(f"Persistent {self.backend} worker did not become ready")
 
-    def _run_persistent_batch(self, input_path: Path, run_dir: Path, output_dir: Path) -> None:
+    def _run_persistent_batch(
+        self, input_path: Path, run_dir: Path, output_dir: Path, *, progress: _BatchProgress | None = None
+    ) -> None:
         """Submit one batch to the resident backend process and wait for completion."""
         state = self._persistent_worker_state(output_dir, run_dir)
         job_id = uuid.uuid4().hex
@@ -712,7 +732,7 @@ class StructurePredictor:
         temporary.replace(request_path)
 
         deadline = time.monotonic() + self.config.persistent_worker_timeout_seconds
-        while time.monotonic() < deadline:
+        while True:
             done_path = job_dir / "done.json"
             failed_path = job_dir / "failed.json"
             if done_path.exists():
@@ -723,6 +743,10 @@ class StructurePredictor:
             if not self._worker_is_running(state):
                 self._persistent_workers.pop(self.backend, None)
                 raise RuntimeError(f"Persistent {self.backend} worker exited while processing {job_id}")
+            if time.monotonic() >= deadline:
+                if progress is None or not progress.advanced():
+                    break
+                deadline = time.monotonic() + self.config.persistent_worker_timeout_seconds
             time.sleep(0.25)
         logger.error(
             "Persistent %s worker timed out for batch %s; removing worker and job",
@@ -742,13 +766,20 @@ class StructurePredictor:
         if self._persistent_workers.get(self.backend) is state:
             self._persistent_workers.pop(self.backend, None)
         shutil.rmtree(job_dir, ignore_errors=True)
-        raise TimeoutError(f"Persistent {self.backend} worker timed out for batch {job_id}")
+        reason = (
+            f"no new seed output in the last {self.config.persistent_worker_timeout_seconds}s window"
+            if progress is not None
+            else "batch exceeded its execution deadline"
+        )
+        raise TimeoutError(f"Persistent {self.backend} worker timed out for batch {job_id}: {reason}")
 
     def _predict_batch_opendde(
         self,
         sequences_list: List[Dict[str, Any]],
         output_dir: Path,
         dry_run: bool = False,
+        *,
+        progress_based_wait: bool = False,
     ) -> List[FoldResult]:
         """
         OpenDDE batch prediction using native batch inference.
@@ -806,15 +837,18 @@ class StructurePredictor:
                 logger.debug(f"Docker command: {' '.join(docker_cmd)}")
                 return self._dry_run_results(sequences_list, run_dir)
 
+            progress = _BatchProgress(run_dir) if progress_based_wait else None
             if uses_persistent_worker:
-                self._run_persistent_batch(batch_input_path, run_dir, output_dir)
+                self._run_persistent_batch(batch_input_path, run_dir, output_dir, progress=progress)
             else:
                 # Execute Docker
                 log_path = run_dir / "logs" / f"{self.backend}.log"
                 logger.info(f"Running OpenDDE batch inference... logs -> {log_path}")
 
                 try:
-                    self._run_docker_with_timeout(docker_cmd, log_path, f"{self.backend} batch prediction")
+                    self._run_docker_with_timeout(
+                        docker_cmd, log_path, f"{self.backend} batch prediction", progress=progress
+                    )
                 except Exception as e:
                     logger.exception("Failed to execute OpenDDE Docker command: %s", e)
                     raise
@@ -1265,7 +1299,9 @@ class StructurePredictor:
 
         raise ValueError(f"Invalid sequence format for chain {chain_id}: {type(sequence_info)}")
 
-    def _run_docker_with_timeout(self, docker_cmd: List[str], log_path: Path, description: str) -> None:
+    def _run_docker_with_timeout(
+        self, docker_cmd: List[str], log_path: Path, description: str, *, progress: _BatchProgress | None = None
+    ) -> None:
         """Run a one-shot Docker batch command with a wall-clock timeout.
 
         A unique container name is injected so a timeout can kill the container
@@ -1305,7 +1341,13 @@ class StructurePredictor:
                     start_new_session=True,
                 )
                 try:
-                    proc.communicate(timeout=timeout)
+                    while True:
+                        try:
+                            proc.communicate(timeout=timeout)
+                            break
+                        except subprocess.TimeoutExpired:
+                            if progress is None or not progress.advanced():
+                                raise
                 except subprocess.TimeoutExpired as exc:
                     if active_name:
                         subprocess.run(
@@ -1331,9 +1373,12 @@ class StructurePredictor:
                     cleanup = (
                         f"removed container {active_name}. " if active_name else "terminated the local process group. "
                     )
-                    raise RuntimeError(
-                        f"{description} timed out after {timeout}s; {cleanup}See log: {log_path}"
-                    ) from exc
+                    reason = (
+                        f"no new seed output in the last {timeout}s window"
+                        if progress is not None
+                        else f"exceeded its {timeout}s execution deadline"
+                    )
+                    raise RuntimeError(f"{description} timed out: {reason}; {cleanup}See log: {log_path}") from exc
             finally:
                 if active_name:
                     self._active_container_names.discard(active_name)
@@ -1470,7 +1515,7 @@ class StructurePredictor:
                 logger.info(f"Using PyTorch distributed port for OpenDDE: {port}")
                 cmd.extend(
                     [
-                        sys.executable,
+                        os.environ.get("STRUCTPRED_OPENDDE_PYTHON", sys.executable),
                         "-m",
                         "torch.distributed.run",
                         f"--nproc_per_node={nproc}",
@@ -1481,7 +1526,7 @@ class StructurePredictor:
             else:
                 cmd.extend(
                     [
-                        sys.executable,
+                        os.environ.get("STRUCTPRED_OPENDDE_PYTHON", sys.executable),
                         str(Path(opendde_code_dir) / "runner" / "inference.py"),
                     ]
                 )

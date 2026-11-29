@@ -12,7 +12,7 @@
 
 import type { AutocompleteProvider, EditorOptions, EditorTheme, TUI } from '@earendil-works/pi-tui'
 
-import { Editor, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
+import { Editor, renderFakeCursor, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
 
 import type { InputHistory } from '../lib/history.js'
 
@@ -30,7 +30,7 @@ export interface HarnessEditorOptions extends EditorOptions {
 /** The reverse-video block pi draws for the cursor. The empty editor's only
  *  content is this, which is what makes the placeholder easy to splice in
  *  after it without rebuilding the line and losing pi's IME cursor marker. */
-const CURSOR_BLOCK = '\u001b[7m \u001b[0m'
+const CURSOR_BLOCK = renderFakeCursor(' ')
 
 export class HarnessEditor extends Editor {
   private placeholder: string

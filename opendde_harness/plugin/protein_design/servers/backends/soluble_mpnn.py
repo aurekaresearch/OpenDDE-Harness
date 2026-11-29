@@ -224,7 +224,7 @@ class SolubleMPNNClient:
         for aa in set(omit_aas + "X"):
             bias[:, :, alphabet.index(aa)] = -1e8
         for position, aa in (forced_residues or {}).items():
-            if position not in designable_positions or aa not in alphabet[:-1] or aa in omit_aas:
+            if position not in designable_positions or aa not in alphabet[:-1]:
                 raise ValueError("SolubleMPNN forced residue conflicts with design constraints")
             index = chain_indices[position]
             bias[0, index, :] = -1e8

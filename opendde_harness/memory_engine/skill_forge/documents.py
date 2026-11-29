@@ -24,6 +24,7 @@ class SkillDocument:
     source: str = "builtin"
     roles: tuple[str, ...] = ()
     native_id: str | None = None
+    description: str = ""
 
     @property
     def qualified_id(self) -> str:
@@ -38,7 +39,7 @@ class SkillDocument:
             self.name,
             self.content,
             0.0,
-            meta={"source": self.source, "description": frontmatter.get("description", "")},
+            meta={"source": self.source, "description": self.description or frontmatter.get("description", "")},
         )
 
 

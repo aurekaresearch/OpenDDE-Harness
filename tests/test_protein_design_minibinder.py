@@ -12,6 +12,7 @@ import yaml
 from opendde_harness.plugin.protein_design.agents.phases import ProteinDesignPhases, _forced_design_skill
 from opendde_harness.plugin.protein_design.agents.policy import DesignRouteContext, route_design_skills
 from opendde_harness.plugin.protein_design.agents.profiles import AgentRole, profile_for
+from opendde_harness.plugin.protein_design.agents.proposal_audit import EditReview
 from opendde_harness.plugin.protein_design.agents.proposals import (
     ProposalContext,
     ProposalExecutor,
@@ -148,7 +149,9 @@ def test_minibinder_full_design_materializes_seed_and_repairs_missing_positions(
             skill_id="minibinder-full-redesign",
             candidates=[{"candidate_id": "good", "mutations": [["B", i + 1, aa] for i, aa in enumerate("ACDEFG")]}],
         )
-        session = SimpleNamespace(run=AsyncMock(side_effect=[partial, complete]))
+        session = SimpleNamespace(
+            run=AsyncMock(side_effect=[partial, complete, EditReview(consistent=True, explanation="matches")])
+        )
         phases = ProteinDesignPhases(session, SimpleNamespace(), DesignMemory(None, agent_id="test"))
         result = await phases.design_cycle(
             config,
@@ -157,7 +160,7 @@ def test_minibinder_full_design_materializes_seed_and_repairs_missing_positions(
             config.initial_candidates,
             None,
         )
-        assert session.run.await_count == 2
+        assert session.run.await_count == 3
         assert result.fold_candidates[0]["sequence"] == "ACDEFG"
         assert is_materialized({"sequence": result.fold_candidates[0]["sequence"]})
         assert result.fold_candidates[0]["chains"]["A"] == config.target_chains["A"]
@@ -191,15 +194,6 @@ def test_minibinder_redesign_uses_shared_qc_and_memory_transition_policy():
         metadata={"skill_id": "minibinder-full-redesign"},
     )
     assert not DesignOrchestrator._needs_quality_check(candidate, config)
-    triggers = DesignOrchestrator._case_triggers(
-        should_reflect=False,
-        global_best_improved=False,
-        previous_skill_id="minibinder-point-mutation",
-        selected_skill_id="minibinder-full-redesign",
-        no_improvement_streak=3,
-        candidates=[],
-    )
-    assert "stagnation_redesign" in triggers
 
 
 @pytest.mark.parametrize(
@@ -332,6 +326,8 @@ class Session:
         self.calls = []
 
     async def run(self, profile, prompt, **kwargs):
+        if profile.output_schema is EditReview:
+            return EditReview(consistent=True, explanation="matches")
         self.calls.append((profile, json.loads(prompt), kwargs))
         if profile.role == AgentRole.ANALYZE:
             return AnalyzeAgentOutput(downstream_header="Existing binder")
@@ -397,7 +393,7 @@ def test_all_minibinder_agent_phases_and_postfilter_evidence():
 def test_checkpoint_override_is_per_task(tmp_path, monkeypatch):
     from opendde_harness.plugin.protein_design.servers.backends.fold import FoldConfig, StructurePredictor
 
-    checkpoint = tmp_path / "opendde.pt"
+    checkpoint = tmp_path / "opendde_v2.pt"
     checkpoint.touch()
     monkeypatch.setenv("STRUCTPRED_OPENDDE_CHECKPOINT_PATH", "/wrong/opendde_abag.pt")
     predictor = object.__new__(StructurePredictor)
@@ -513,3 +509,81 @@ def test_minibinder_mock_workflow_reaches_final_refold_and_selection():
             assert candidate.sequence[0] == "A" and candidate.sequence[2] == "D" and candidate.sequence[5] == "G"
 
     asyncio.run(run())
+
+
+def test_contradictory_reason_is_rejected_before_fold():
+    from opendde_harness.plugin.protein_design.agents.proposal_audit import audit_proposal
+    from opendde_harness.plugin.protein_design.core.contracts import CandidateProposal
+
+    proposal = CandidateProposal(candidate_id="child", parent_id="seed", chains={"D": "APG"})
+    context = ProposalContext("seed", {"D": "AWG"}, {"D": [1]}, None, 1)
+
+    async def check(profile, prompt, **kwargs):
+        edits = json.loads(prompt)["actual_edits_one_based"]
+        assert edits == [{"chain": "D", "position": 2, "from": "W", "to": "P"}]
+        return EditReview(consistent=False, explanation="Proline is not aromatic")
+
+    with pytest.raises(ProposalValidationError, match="Proline"):
+        asyncio.run(
+            audit_proposal(
+                SimpleNamespace(run=check),
+                profile_for(AgentRole.DESIGN, "antibody"),
+                context,
+                proposal,
+                "Preserve the aromatic side chain",
+                None,
+            )
+        )
+    assert "decision_audit" not in proposal.metadata
+
+
+def test_explicit_aromatic_claim_must_match_submitted_residue():
+    from opendde_harness.plugin.protein_design.agents.proposal_audit import audit_proposal
+    from opendde_harness.plugin.protein_design.core.contracts import CandidateProposal
+
+    proposal = CandidateProposal(candidate_id="child", parent_id="seed", chains={"D": "APG"})
+    context = ProposalContext("seed", {"D": "AWG"}, {"D": [1]}, None, 1)
+    with pytest.raises(ProposalValidationError, match="aromatic"):
+        asyncio.run(
+            audit_proposal(None, None, context, proposal, "Chosen edit places a hydrophobic aromatic at 2", None)
+        )
+
+
+def test_batch_selection_reason_does_not_reject_unrelated_candidate():
+    from opendde_harness.plugin.protein_design.agents.proposal_audit import EditReview, audit_proposal
+    from opendde_harness.plugin.protein_design.core.contracts import CandidateProposal
+
+    ala_proposal = CandidateProposal(
+        candidate_id="c2", parent_id="seed", chains={"D": "AAG"}, strategy="Introduce alanine at position 2"
+    )
+    context = ProposalContext("seed", {"D": "AWG"}, {"D": [1]}, None, 8)
+    seen = {}
+
+    async def review(profile, payload, tool_context):
+        seen["prompt"] = profile.system_prompt
+        seen["payload"] = json.loads(payload)
+        return EditReview(consistent=True, explanation="Matches alanine strategy")
+
+    asyncio.run(
+        audit_proposal(
+            SimpleNamespace(run=review),
+            profile_for(AgentRole.DESIGN, "antibody"),
+            context,
+            ala_proposal,
+            "Chosen edit places a hydrophobic aromatic at 2",
+            None,
+        )
+    )
+    assert seen["payload"]["batch_size"] == 8
+    assert "batch_size > 1" in seen["prompt"]
+    assert "decision_audit" in ala_proposal.metadata
+
+    # Candidate-specific contradictory strategy must still be rejected in a batch.
+    bad_proposal = CandidateProposal(
+        candidate_id="c3",
+        parent_id="seed",
+        chains={"D": "AAG"},
+        strategy="Chosen edit places a hydrophobic aromatic at 2",
+    )
+    with pytest.raises(ProposalValidationError, match="aromatic"):
+        asyncio.run(audit_proposal(None, None, context, bad_proposal, "Batch route note", None))

@@ -202,17 +202,17 @@ class WorkflowConfigLoader:
         }
         skill_weights, post = WorkflowConfigLoader._parse_design_policy(design)
         mutation_bounds = None
-        if design_type == "minibinder":
+        if design_type == "minibinder" or "num_mutations" in design:
             raw_budget = str(design.get("num_mutations", 1))
             try:
                 limits = [int(part) for part in raw_budget.split("-")]
                 low, high = (limits[0], limits[0]) if len(limits) == 1 else limits
             except (ValueError, IndexError):
                 raise ValueError(
-                    "minibinder num_mutations must be a positive integer or inclusive range such as 1-3"
+                    f"{design_type} num_mutations must be a positive integer or inclusive range such as 1-3"
                 ) from None
             if not 1 <= low <= high <= sum(map(len, mutable_positions.values())):
-                raise ValueError("minibinder mutation budget must fit the mutable positions")
+                raise ValueError(f"{design_type} mutation budget must fit the mutable positions")
             mutation_bounds = (low, high)
         if design.get("parent_fitness_temperature") is not None and any(
             key in design for key in ("parent_fitness_temperature_start", "parent_fitness_temperature_end")
@@ -763,3 +763,42 @@ class WorkflowConfigLoader:
             else:
                 groups.append([position])
         return groups
+
+
+def evaluation_protocol_id(config: WorkflowConfig) -> str:
+    """Bind memory comparisons to the host evaluator implementation and settings."""
+    import hashlib
+    import json
+
+    from opendde_harness.plugin.protein_design.servers.backends.loss_objective import LOSS_OBJECTIVE_VERSION
+
+    package = Path(__file__).resolve().parents[1]
+    sources = ("core/gate.py", "servers/backends/loss_objective.py", "servers/backends/fold.py")
+    source_hashes = {p: hashlib.sha256((package / p).read_bytes()).hexdigest() for p in sources}
+    # Transport placement is not an evaluation setting and may contain credentials.
+    excluded = {
+        "api_url",
+        "api_key",
+        "token",
+        "api_poll_interval_seconds",
+        "api_request_timeout_seconds",
+        "api_stalled_poll_limit",
+        "api_timeout_seconds",
+        "gpus",
+        "execution_mode",
+    }
+    options = {k: v for k, v in config.fold_options.items() if k not in excluded}
+    identity = dict(
+        version="protein-evaluation-v1",
+        metric=config.objective_key,
+        minimize=config.minimize,
+        loss_version=LOSS_OBJECTIVE_VERSION,
+        fold_backend=config.fold_backend,
+        fold_options=options,
+        quality_check_enabled=config.quality_check_enabled,
+        quality_check_threshold=config.quality_check_threshold,
+        seed=config.seed,
+        source_sha256=source_hashes,
+    )
+    payload = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "protein-eval-" + hashlib.sha256(payload.encode()).hexdigest()[:32]

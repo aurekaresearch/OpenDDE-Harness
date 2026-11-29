@@ -701,7 +701,7 @@ def test_the_wizard_falls_back_to_the_shortlist_when_the_service_is_silent(monke
 
     _pick(wizard, "deepseek")
 
-    assert "deepseek-v4-flash" in offered["choices"]
+    assert "deepseek-flash" in offered["choices"]
 
 
 @pytest.fixture
@@ -761,8 +761,8 @@ def test_local_wizard_selects_checkpoint_modes(wizard_run, mode, expected):
     transcript, outcome = wizard_run({}, ["local", "local", mode, True])
     assert outcome["prepared"].design_modes == expected
     assert outcome["saved"]["compute_docker"]["design_modes"] == expected
-    assert "opendde_abag.pt" in transcript and "opendde.pt" in transcript
-    assert outcome["prepared"].opendde_checkpoint.endswith("opendde.pt" if mode == "minibinder" else "opendde_abag.pt")
+    assert "opendde_v2.pt" in transcript
+    assert outcome["prepared"].opendde_checkpoint.endswith("opendde_v2.pt")
 
 
 def test_local_docker_step_prints_lifecycle_then_folding_then_weights(wizard_run):
@@ -1283,90 +1283,17 @@ def test_onboard_preserves_explicit_gpu_selection(wizard_run, monkeypatch, saved
     assert outcome["saved"]["compute_docker"]["gpus"] == saved
 
 
-@pytest.fixture
-def memory_step(monkeypatch, tmp_path):
-    """Run the memory plugin's wizard step against a throwaway data directory.
-
-    Everything that would touch the network or spawn the memory server is
-    stubbed; what is left is the part under test -- what the step decides to
-    write into ``config.json`` and into the memory root.
-    """
-    import io
-
-    from rich.console import Console
-
-    from opendde_harness.cli import onboard_commands as oc
+@pytest.mark.parametrize("skip,expected", [(False, "protea"), (True, "off")])
+def test_memory_onboarding_selects_the_native_backend(tmp_path, monkeypatch, skip, expected):
+    from opendde_harness.cli import onboard_commands as wizard
     from opendde_harness.config import loader
-    from opendde_harness.plugin.memory.longterm import _library, onboard
     from tests import _config
 
-    config_path = tmp_path / "config.json"
-    _config.write_config(config_path, {}, memory={"backend": None}, model="openai/gpt-5")
-    monkeypatch.setattr(loader, "_current_config_path", config_path)
-    loader._cache.clear()
-    # The step exports the memory root; setenv so teardown puts it back.
-    monkeypatch.setenv(_library.ROOT_ENV_VAR, str(tmp_path / "memory"))
-
-    console = Console(file=io.StringIO(), width=200, force_terminal=False)
-    from opendde_harness.cli._theme import build_rich_theme, detect_scheme
-
-    console.push_theme(build_rich_theme(detect_scheme()))
-    monkeypatch.setattr(oc, "console", console)
-    monkeypatch.setattr(oc, "_LANG", "en")
-    monkeypatch.setattr(onboard, "choose_address", lambda: "http://localhost:18791")
-    monkeypatch.setattr(onboard, "ensure_memory_server", _noop_async)
-
-    def run(*, answers: list, skip: bool = False, non_interactive: bool = False):
-        from opendde_harness.cli import _choice as choice
-
-        scripted = list(answers)
-        monkeypatch.setattr(oc, "_require_questionary", lambda: _FakeQuestionary(console, scripted))
-        # The one question is a row of two, answered from the same script.
-        monkeypatch.setattr(choice, "row", _fake_row(console, scripted))
-        onboard.step(skip=skip, non_interactive=non_interactive, warnings=[])
-        return json.loads(config_path.read_text()), console.file.getvalue()
-
-    return run
-
-
-async def _noop_async(*args, **kwargs):
-    return None
-
-
-def test_memory_step_asks_one_question_and_writes_only_the_service_address(memory_step, tmp_path):
-    """Yes turns the backend on, records where the service listens, and writes
-    the root's settings with placeholders in the model sections: memory runs on
-    the default model, so there is no model, key or endpoint to ask for."""
-    from opendde_harness.plugin.memory.longterm import settings
-
-    saved, shown = memory_step(answers=[True])
-
-    assert saved["memory"]["backend"] == "longterm"
-    slice_ = saved["plugins"]["config"]["long-term-memory"]
-    assert slice_ == {"base_url": "http://localhost:18791", "port": 18791}
-    assert settings.memory_root() == tmp_path / "memory"
-    assert settings.memory_ready()
-    toml = settings.load_memory_config()
-    assert toml["llm"]["model"] == settings.PLACEHOLDER_MODEL
-    assert toml["multimodal"]["api_key"] == settings.PLACEHOLDER_KEY
-    assert "embedding" not in {k for k, v in toml.items() if v.get("api_key")}
-    assert shown.count("? ") == 1, "one question"
-    assert "running on openai/gpt-5" in shown
-
-
-def test_memory_step_off_leaves_the_backend_unset(memory_step, tmp_path):
-    saved, _ = memory_step(answers=[False])
-    assert saved["memory"]["backend"] is None
-    assert not (tmp_path / "memory").exists()
-
-    saved, _ = memory_step(answers=[], skip=True)
-    assert saved["memory"]["backend"] is None
-
-
-def test_memory_step_needs_no_input_so_non_interactive_turns_it_on(memory_step):
-    saved, shown = memory_step(answers=[], non_interactive=True)
-    assert saved["memory"]["backend"] == "longterm"
-    assert "? " not in shown
+    path = tmp_path / "config.json"
+    _config.write_config(path, {}, model="openai/gpt-5")
+    monkeypatch.setattr(loader, "_current_config_path", path)
+    wizard._memory_step(skip=skip, non_interactive=True, warnings=[])
+    assert json.loads(path.read_text())["memory"]["backend"] == expected
 
 
 def _quiet_wizard(monkeypatch):
@@ -1389,7 +1316,6 @@ def test_onboard_moves_every_configuration_file_aside_and_starts_clean(tmp_path,
     import json
 
     from opendde_harness.config import loader
-    from opendde_harness.plugin.memory.longterm import _library, _server
 
     wizard = _quiet_wizard(monkeypatch)
     data = tmp_path / "home"
@@ -1398,11 +1324,9 @@ def test_onboard_moves_every_configuration_file_aside_and_starts_clean(tmp_path,
     (data / "workspace").mkdir()
     (data / "config.json").write_text(json.dumps({"agents": {"defaults": {"model": "custom/x", "provider": "custom"}}}))
     (data / "compute" / "local.json").write_text('{"container": "opendde-compute-old"}')
-    (data / "memory" / _library.CONFIG_FILENAME).write_text("[llm]\n")
+    (data / "memory" / "historical-settings").touch()
     (data / "workspace" / "AGENTS.md").write_text("keep me")
-    stopped: list[Path] = []
     monkeypatch.setattr(loader, "_current_config_path", data / "config.json")
-    monkeypatch.setattr(_server, "stop_recorded_server", lambda root, **_: stopped.append(Path(root)))
 
     backup = wizard._retire_existing_setup()
 
@@ -1410,12 +1334,11 @@ def test_onboard_moves_every_configuration_file_aside_and_starts_clean(tmp_path,
     assert sorted(p.relative_to(backup).as_posix() for p in backup.rglob("*") if p.is_file()) == [
         "compute/local.json",
         "config.json",
-        f"memory/{_library.CONFIG_FILENAME}",
     ]
     assert "provider" in json.loads((backup / "config.json").read_text())["agents"]["defaults"]
     assert not (data / "config.json").exists() and not (data / "compute" / "local.json").exists()
     assert (data / "workspace" / "AGENTS.md").read_text() == "keep me", "the workspace is not configuration"
-    assert stopped == [data / "memory"], "the memory server was stopped before its settings moved"
+    assert (data / "memory" / "historical-settings").exists()
     assert wizard._retire_existing_setup() is None, "nothing to move the second time"
 
 

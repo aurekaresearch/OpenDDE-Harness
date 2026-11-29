@@ -149,7 +149,7 @@ Two roots, following OpenDDE's own convention:
 
 ```text
 ~/.cache/opendde/                      OpenDDE data (OPENDDE_ROOT_DIR); local folding only
-  checkpoint/opendde_abag.pt
+  checkpoint/opendde_v2.pt
   common/
     components.cif
     components.cif.rdkit_mol.pkl
@@ -167,8 +167,8 @@ Each root is resolved in the same order: the directory saved by onboarding, the 
 Options:
 
 - `--mode api`: prepare ESM2 650M and SolubleMPNN without OpenDDE weights/common data (the default without a configured folding mode).
-- `--mode local`: also prepare OpenDDE weights/common data for local CPU/CUDA inference.
-- `--checkpoint opendde.pt`: prepare the general checkpoint instead of the antibody-antigen default `opendde_abag.pt`; local mode only.
+- `--mode local`: check the supplied v2 checkpoint and prepare common data for local inference.
+- Place the release candidate’s `opendde_v2.pt` in the checkpoint directory before running local preparation.
 - `--download-workers 1`: download serially; supported range 1–4, default 2.
 - `--code-only` / `--assets-only`: prepare only the runtime code snapshot, or only the weights. Without either, both are prepared.
 

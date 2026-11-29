@@ -252,6 +252,8 @@ class AgentLoop:
         # What a committed turn is owed after it returns: a place in the memory
         # index, and the skill-usage signal beside it. Nothing here is on the turn's
         # critical path.
+        if callable(resolve := getattr(type(backend), "bind_session_resolver", None)):
+            resolve(backend, self.binding_for_session)
         self._dispatch = ExtractionDispatcher(workspace, self.context.memory, backend=backend, now_fn=now_fn)
 
         # Tool names to omit from the registry — applied at registration and
@@ -474,7 +476,7 @@ class AgentLoop:
         return "image" in modalities
 
     # The tool that can read an attachment for a model that cannot see it.
-    # Contributed by the long-term memory plugin, so absent on a default install.
+    # A third-party plugin may contribute this tool.
     _DESCRIBE_TOOL = "understand_media"
 
     def _describe_tool_name(self) -> str | None:
@@ -684,6 +686,9 @@ class AgentLoop:
         """
         self._dispatch.queue(session_key, messages, turn_id=turn_id, generation=generation, closing=closing)
 
+    def pause_extraction_drain(self) -> None:
+        self._dispatch.paused = True
+
     def start_extraction_drain(self) -> None:
         """Take delivery of whatever a previous run left owed.
 
@@ -691,6 +696,7 @@ class AgentLoop:
         brought a memory backend up asks for the drain rather than waiting for this
         session to produce a turn of its own.
         """
+        self._dispatch.paused = False
         self._dispatch.kick()
 
     async def drain_backend_stores(self, timeout: float = STORE_DRAIN_BUDGET_S) -> None:

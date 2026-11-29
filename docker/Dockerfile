@@ -50,15 +50,29 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && uv pip check --python /opt/runtime/bin/python \
     && uv pip freeze --python /opt/runtime/bin/python > /opt/runtime-packages.txt
 
+# Keep the RC's PyTorch, NumPy and Biotite separate from the compute tools.
+FROM python:3.14.10-slim-bookworm AS folding-build
+COPY --from=uv-bin /uv /usr/local/bin/uv
+ADD opendde_harness/cli/opendde-72f47520ad2c80b4b3698111ab482073ef26e74f.tar.gz /tmp/folding/
+RUN python -m venv /opt/folding && \
+    uv pip install --python /opt/folding/bin/python --index https://download.pytorch.org/whl/cu132 torch==2.15.0 && \
+    uv pip install --python /opt/folding/bin/python -r /tmp/folding/OpenDDE/pyproject.toml && \
+    PYTHONPATH=/tmp/folding/OpenDDE /opt/folding/bin/python -c "from runner.inference import InferenceRunner"
+
 FROM runtime-base AS release
 WORKDIR /workspace
+COPY --from=folding-build /usr/local /usr/local
+COPY --from=folding-build /opt/folding /opt/folding
+RUN ldconfig
+ENV STRUCTPRED_OPENDDE_PYTHON=/opt/folding/bin/python
 COPY --from=compute-build /opt/runtime /opt/runtime
 COPY --from=compute-build /opt/runtime-packages.txt /opt/runtime-packages.txt
 COPY --from=foldmason-build /opt/foldmason/build/src/foldmason /usr/local/bin/foldmason
 COPY --from=foldmason-build /opt/foldmason/LICENSE.md /opt/licenses/FoldMason-LICENSE.md
 COPY docker/environment.json /opt/compute-environment.json
 RUN printf '%s\n' '#!/bin/sh' \
-    'PYTHONPATH=/workspace/external/plip exec /usr/bin/python3 /workspace/external/plip/plip/plipcmd.py "$@"' \
+    'plip_root="${OPENDDE_HARNESS_PROJECT_ROOT:-/workspace}/external/plip"' \
+    'PYTHONPATH="$plip_root" exec /usr/bin/python3 "$plip_root/plip/plipcmd.py" "$@"' \
     > /usr/local/bin/plipcmd.py && chmod +x /usr/local/bin/plipcmd.py \
     && dpkg-query -W > /opt/system-packages.txt
 ARG ENVIRONMENT_ID

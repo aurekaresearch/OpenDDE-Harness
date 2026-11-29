@@ -122,6 +122,8 @@ def managed_code_status(cache_root: Path | None = None) -> dict[str, Any]:
 
 
 def _source_cached(cache_root: Path, name: str, revision: str) -> bool:
+    if name == "opendde" and Path(__file__).with_name(f"opendde-{revision}.tar.gz").is_file():
+        return True
     archive = cache_root / "sources" / f"{name}-{revision}.tar.gz"
     if archive.is_file() and archive.stat().st_size > 0:
         return True
@@ -222,6 +224,10 @@ def _prepare_upstream(
     position: str = "",
     sources_dir: Path | None = None,
 ) -> None:
+    bundled = Path(__file__).with_name(f"opendde-{revision}.tar.gz")
+    if name == "opendde" and bundled.is_file():
+        _extract_archive(bundled, destination, f"OpenDDE {revision[:12]}", Console())
+        return
     if upstream_dir is not None:
         checkout = upstream_dir / name
         executable = shutil.which("git")

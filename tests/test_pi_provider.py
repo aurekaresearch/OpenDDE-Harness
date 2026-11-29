@@ -419,10 +419,10 @@ async def test_the_catalogue_answers_for_a_model_nothing_configured(service):
     relay's model is sized from the vendor's row while the configuration that
     declares it is still being built.
     """
-    rows = await service.catalog("deepseek-v4-flash")
+    rows = await service.catalog("deepseek-flash")
 
     assert rows, "pi carries a row for a vendor model id"
-    assert {row["id"] for row in rows} == {"deepseek-v4-flash"}
+    assert {row["id"] for row in rows} == {"deepseek-flash"}
     vendor = next(row for row in rows if row["provider"] == "deepseek")
     assert vendor["contextWindow"] > 0 and vendor["maxTokens"] > 0
     # The rates ride along, per million, which is what `list_rates` divides.

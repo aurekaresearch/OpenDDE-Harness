@@ -199,12 +199,12 @@ async def test_the_catalogue_is_answered_whatever_is_configured(service, tmp_pat
     while the configuration is still being assembled -- so it must not depend on
     the provider set a configure has replaced.
     """
-    before = await service.catalog("deepseek-v4-flash")
+    before = await service.catalog("deepseek-flash")
     await service.configure(declared(tmp_path))
-    after = await service.catalog("deepseek-v4-flash")
+    after = await service.catalog("deepseek-flash")
 
     assert before == after and before, "pi carries a row for a vendor model id"
-    assert {row["id"] for row in before} == {"deepseek-v4-flash"}
+    assert {row["id"] for row in before} == {"deepseek-flash"}
     vendor = next(row for row in before if row["provider"] == "deepseek")
     assert vendor["contextWindow"] > 0 and vendor["maxTokens"] > 0 and vendor["cost"]["input"] > 0
     # And the declared provider's own model is not in pi's catalogue at all.

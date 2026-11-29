@@ -67,6 +67,7 @@ export class FakeTerminal implements Terminal {
   setTitle(title: string): void {
     this.titles.push(title)
   }
+  setProgramStatus(): void {}
   setProgress(): void {}
 }
 

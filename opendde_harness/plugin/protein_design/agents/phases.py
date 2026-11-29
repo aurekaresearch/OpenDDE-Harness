@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
+import re
 from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
 from opendde_harness.plugin.protein_design.agents.policy import (
     DESIGN_SKILLS,
     FULL_REDESIGN_SKILL,
+    INVERSE_FOLDING_SKILL,
     MINIBINDER_FULL_SKILL,
+    MINIBINDER_INVERSE_SKILL,
     MINIBINDER_POINT_SKILL,
     MINIBINDER_SKILLS,
     POINT_MUTATION_SKILL,
@@ -31,8 +35,9 @@ from opendde_harness.plugin.protein_design.agents.prompt_context import (
     quality_candidates,
     reflection_candidates,
 )
+from opendde_harness.plugin.protein_design.agents.proposal_audit import audit_proposal
 from opendde_harness.plugin.protein_design.agents.proposals import ProposalContext, ProposalExecutor
-from opendde_harness.plugin.protein_design.agents.reflection import ReflectOutput
+from opendde_harness.plugin.protein_design.agents.reflection import CycleReflection
 from opendde_harness.plugin.protein_design.agents.session import StructuredSession
 from opendde_harness.plugin.protein_design.agents.skills import ProteinDesignSkillCatalog
 from opendde_harness.plugin.protein_design.core.contracts import (
@@ -227,8 +232,41 @@ class ProteinDesignPhases:
         # result (sequences, paths and contact arrays can overwhelm the index).
         region = "binder interface" if config.design_type == "minibinder" else "antibody CDR"
         query = f"{region} optimization {config.objective_key[:64]} hotspot contact gate mutation lessons"
-        memories = bounded_design_memories(await self._memory.retrieve(config.target, query))
-        learned = await self._memory.retrieve_skills(config.target, query)
+        sequence = parent.get("sequence") or "".join(chains.values()) or None
+        structure_path = parent.get("structure_path")
+        chain_roles = {
+            **{chain: "target" for chain in config.target_chain_ids},
+            **{chain: "binder" for chain in chains},
+        }
+        protocol = None
+        if hasattr(config, "fold_options"):
+            from opendde_harness.plugin.protein_design.core.runtime import evaluation_protocol_id
+
+            protocol = evaluation_protocol_id(config)
+        conditions = (
+            json.loads(
+                json.dumps(
+                    {
+                        "design_type": config.design_type,
+                        "hotspots": config.hotspots,
+                        "fixed_residues": config.fixed_residues,
+                        "cdr_regions": getattr(config, "cdr_regions", {}),
+                    }
+                )
+            )
+            if hasattr(config, "hotspots") and hasattr(config, "fixed_residues")
+            else None
+        )
+        raw_memories, learned = await self._memory.retrieve_bundle(
+            config.target,
+            query,
+            sequence=sequence,
+            structure_path=structure_path,
+            chain_roles=chain_roles,
+            protocol=protocol,
+            conditions=conditions,
+        )
+        memories = bounded_design_memories(raw_memories)
         catalog = self._catalog.overlay_learned(learned)
         learned_names = tuple(
             name
@@ -257,20 +295,22 @@ class ProteinDesignPhases:
         if config.router_selection_strategy == "weighted":
             route = sample_design_skill(route, seed=config.seed, cycle=cycle)
         gate_feedback = compact_gate_feedback(config.metadata.get("gate_feedback", "not available"))
+        parent_metrics = parent.get("metrics") or {}
         prompt = DESIGN_PROMPT.format(
             target_name=config.target,
             target_sequence=context_json(prompt_target_chains(config.target_chains)),
             target_length=len(config.target_sequence),
             hotspots=context_json(prompt_positions(config.fold_options.get("target_hotspots", config.hotspots))),
             binder_chain_ids=context_json(sorted(chains)),
+            parent_id=parent.get("candidate_id") or parent.get("id"),
             parent_binder_sequence=context_json(chains),
             parent_binder_length=sum(len(value) for value in chains.values()),
             parent_structure_path=parent.get("structure_path") or config.initial_structure_path,
-            parent_iptm=self._metric(best, "iptm"),
-            parent_plddt=self._metric(best, "plddt"),
-            parent_ipsae=self._metric(best, "ipsae"),
-            parent_ranking_score=best.objective if best else None,
-            metric_context=context_json(best.metrics if best else {}),
+            parent_iptm=parent_metrics.get("iptm"),
+            parent_plddt=parent_metrics.get("plddt"),
+            parent_ipsae=parent_metrics.get("ipsae"),
+            parent_ranking_score=parent_metrics.get("ranking_score"),
+            metric_context=context_json(parent_metrics),
             mutable_positions_formatted=context_json(prompt_positions(config.mutable_positions)),
             antibody_population_info=context_json(design_population(parents, parent, gate_feedback)),
             parent_selection_mode="python_deterministic",
@@ -336,35 +376,102 @@ class ProteinDesignPhases:
         proposals = []
         repair_prompt = prompt
         for attempt in range(3):
+            attempt_context = (
+                replace(context, candidate_count=max(1, config.candidates_per_cycle - len(proposals)))
+                if proposals and selected_skill_id in {INVERSE_FOLDING_SKILL, MINIBINDER_INVERSE_SKILL}
+                else context
+            )
             try:
-                batch = await self._executor.execute(output, route, context)
+                batch = await self._executor.execute(output, route, attempt_context)
             except Exception as exc:
                 batch = []
                 self._executor.last_errors = [str(exc)]
             existing_ids = {proposal.candidate_id for proposal in proposals}
             existing_sequences = {tuple(sorted(proposal.chains.items())) for proposal in proposals}
+            pending: list[tuple[Any, tuple[tuple[str, str], ...]]] = []
+            batch_ids = set(existing_ids)
+            batch_sequences = set(existing_sequences)
             for proposal in batch:
                 fingerprint = tuple(sorted(proposal.chains.items()))
-                if proposal.candidate_id in existing_ids or fingerprint in existing_sequences:
+                if fingerprint in batch_sequences:
                     continue
-                proposals.append(proposal)
-                existing_ids.add(proposal.candidate_id)
-                existing_sequences.add(fingerprint)
+                if proposal.candidate_id in batch_ids:
+                    if selected_skill_id not in {INVERSE_FOLDING_SKILL, MINIBINDER_INVERSE_SKILL}:
+                        continue
+                    next_index = len(batch_ids) + 1
+                    candidate_id = f"inverse_folding_{next_index:03d}"
+                    while candidate_id in batch_ids:
+                        next_index += 1
+                        candidate_id = f"inverse_folding_{next_index:03d}"
+                    proposal = proposal.model_copy(update={"candidate_id": candidate_id})
+                batch_ids.add(proposal.candidate_id)
+                batch_sequences.add(fingerprint)
+                pending.append((proposal, fingerprint))
+            if pending:
+                to_audit: list[tuple[Any, tuple[tuple[str, str], ...]]] = []
+                for proposal, fingerprint in pending:
+                    if proposal.execution_backend in {"esm2", "inverse_folding"}:
+                        if len(proposals) >= config.candidates_per_cycle:
+                            break
+                        proposals.append(proposal)
+                        existing_ids.add(proposal.candidate_id)
+                        existing_sequences.add(fingerprint)
+                    else:
+                        to_audit.append((proposal, fingerprint))
+                if to_audit and len(proposals) < config.candidates_per_cycle:
+                    audit_tool_context = ToolContext(
+                        compute=self._compute,
+                        metadata=self._tool_metadata(config, task_id=config.metadata.get("task_id"), cycle=cycle),
+                    )
+                    audit_outcomes = await asyncio.gather(
+                        *(
+                            audit_proposal(
+                                self._session,
+                                profile,
+                                context,
+                                proposal,
+                                output.selection_reason,
+                                audit_tool_context,
+                            )
+                            for proposal, _ in to_audit
+                        ),
+                        return_exceptions=True,
+                    )
+                    for (proposal, fingerprint), outcome in zip(to_audit, audit_outcomes, strict=True):
+                        if isinstance(outcome, ValueError):
+                            self._executor.last_errors = [*self._executor.last_errors, str(outcome)]
+                            continue
+                        if isinstance(outcome, BaseException):
+                            raise outcome
+                        if len(proposals) >= config.candidates_per_cycle:
+                            break
+                        proposals.append(proposal)
+                        existing_ids.add(proposal.candidate_id)
+                        existing_sequences.add(fingerprint)
             if len(proposals) >= config.candidates_per_cycle:
                 break
             if selected_skill_id not in {
                 POINT_MUTATION_SKILL,
                 FULL_REDESIGN_SKILL,
+                INVERSE_FOLDING_SKILL,
                 MINIBINDER_POINT_SKILL,
                 MINIBINDER_FULL_SKILL,
+                MINIBINDER_INVERSE_SKILL,
             }:
                 break
             if attempt == 2:
                 break
+            remaining_slots = max(1, config.candidates_per_cycle - len(proposals))
+            slot_guidance = (
+                f"Return at most {remaining_slots} anchor plan(s) in `candidates` "
+                f"(remaining cycle budget: {remaining_slots})."
+                if selected_skill_id in {INVERSE_FOLDING_SKILL, MINIBINDER_INVERSE_SKILL}
+                else f"Return {remaining_slots} replacement candidate(s) (remaining cycle budget: {remaining_slots})."
+            )
             repair_prompt = (
                 f"{prompt}\n\n"
                 "Repair only the missing invalid candidates. Preserve the selected "
-                f"skill_id {selected_skill_id!r}. Do not repeat valid candidate IDs "
+                f"skill_id {selected_skill_id!r}. {slot_guidance} Do not repeat valid candidate IDs "
                 f"{sorted(existing_ids)}. Validation errors: "
                 f"{self._executor.last_errors}. Return corrected JSON only."
             )
@@ -394,9 +501,14 @@ class ProteinDesignPhases:
                 f"Design Agent produced no valid candidates after format repair: {self._executor.last_errors}"
             )
         fold_candidates = []
+        used_fold_ids: set[str] = set()
         for proposal in proposals:
             sequence = "".join(proposal.chains.values())
-            candidate_id = f"c{cycle:04d}_{proposal.candidate_id}"
+            stem = re.sub(r"^(?:c\d{4}_)+", "", proposal.candidate_id) or proposal.candidate_id
+            candidate_id = f"c{cycle:04d}_{stem}"
+            if candidate_id in used_fold_ids:
+                candidate_id = f"c{cycle:04d}_{proposal.candidate_id}"
+            used_fold_ids.add(candidate_id)
             fold_candidates.append(
                 {
                     "candidate_id": candidate_id,
@@ -512,11 +624,16 @@ class ProteinDesignPhases:
         config: WorkflowConfig,
         cycle: int,
         candidates: list[Candidate],
-        best: Candidate | None,
+        parent: Candidate | dict[str, Any] | None,
         analysis: AnalyzeAgentOutput,
         quality: QualityBatchOutput | None,
-    ) -> ReflectOutput:
-        parent = best or (candidates[0] if candidates else None)
+    ) -> CycleReflection:
+        if isinstance(parent, Candidate):
+            parent = parent.model_dump()
+        parent = parent or {}
+        parent_metrics = parent.get("metrics") or {}
+        parent_id = parent.get("candidate_id") or parent.get("id")
+        parent_sequence = parent.get("sequence") or "".join((parent.get("chains") or {}).values())
         structure_paths = [item.structure_path for item in candidates if item.structure_path]
         summaries = reflection_candidates(
             [item.model_dump(mode="json") for item in candidates], minibinder=config.design_type == "minibinder"
@@ -529,14 +646,14 @@ class ProteinDesignPhases:
             quality_check_summary=context_json(quality.model_dump() if quality else "unavailable"),
             trajectory_summary=context_json(config.metadata.get("trajectory_summary", "unavailable")),
             cycle_num=cycle,
-            parent_name=parent.candidate_id if parent else "none",
+            parent_name=parent_id,
             parent_backend=config.fold_backend,
-            parent_sequence=parent.sequence if parent else "",
-            parent_iptm=self._metric(parent, "iptm"),
-            parent_plddt=self._metric(parent, "plddt"),
-            parent_ranking_score=parent.objective if parent else None,
-            parent_loglikelihood=self._metric(parent, "loglikelihood"),
-            parent_metric_context=context_json(parent.metrics if parent else {}),
+            parent_sequence=parent_sequence,
+            parent_iptm=parent_metrics.get("iptm"),
+            parent_plddt=parent_metrics.get("plddt"),
+            parent_ranking_score=parent_metrics.get("ranking_score"),
+            parent_loglikelihood=parent_metrics.get("loglikelihood"),
+            parent_metric_context=context_json(parent_metrics),
             fold_results_table=context_json(summaries),
             phase_analyze_summary=analysis.downstream_header,
             candidates_json_path=config.metadata.get("candidates_json_path", "in-memory"),
@@ -551,13 +668,14 @@ class ProteinDesignPhases:
             prompt = minibinder_prompt(
                 config,
                 cycle=cycle,
+                parent=parent,
                 candidates=summaries,
                 analysis=analysis.model_dump(),
                 quality=quality.model_dump() if quality else None,
                 trajectory=config.metadata.get("trajectory_summary"),
             )
         profile = profile_for(AgentRole.REFLECTION, config.design_type)
-        return await self._session.run(
+        advice = await self._session.run(
             profile,
             prompt,
             skills=self._catalog.select(profile.default_skills),
@@ -571,6 +689,36 @@ class ProteinDesignPhases:
             ),
         )
 
+        def observation(row):
+            recorded = {
+                key: row[key]
+                for key in ("candidate_id", "parent_id", "objective", "metrics", "mutations")
+                if key in row
+            }
+            recorded["gate_evidence"] = {
+                k: v for k, v in row["gate_evidence"].items() if not isinstance(v, (list, dict))
+            }
+            if (
+                row.get("parent_id") == parent_id
+                and parent_id is not None
+                and parent.get("objective") is not None
+                and row.get("objective") is not None
+            ):
+                delta = row["objective"] - parent["objective"]
+                recorded["objective_improvement"] = -delta if config.minimize else delta
+            return recorded
+
+        return CycleReflection(
+            selected_parent={
+                "candidate_id": parent_id,
+                "objective": parent.get("objective"),
+                "metrics": parent_metrics,
+            },
+            objective_key=config.objective_key,
+            candidates=[observation(row) for row in summaries],
+            interpretation=advice,
+        )
+
     async def post_filter_run(
         self,
         config: WorkflowConfig,
@@ -582,6 +730,22 @@ class ProteinDesignPhases:
         )
         top_k = min(config.post_filter_top_k, len(candidates))
         recurring_offenders = recurring_offender_ids(config.metadata.get("recurring_offenders"))
+        candidate_ids = {candidate.candidate_id for candidate in candidates}
+        short_ids = [f"C{index:03d}" for index in range(1, len(candidates) + 1)]
+        alias_map = {
+            alias: candidate.candidate_id
+            for alias, candidate in zip(short_ids, candidates, strict=True)
+            if alias not in candidate_ids
+        }
+        candidate_evidence = [
+            self._post_filter_evidence(
+                item,
+                recurring_offenders,
+                design_type=config.design_type,
+                short_id=short_id,
+            )
+            for short_id, item in zip(short_ids, candidates, strict=True)
+        ]
         prompt = json.dumps(
             {
                 "target": config.target,
@@ -603,7 +767,7 @@ class ProteinDesignPhases:
                 },
                 "top_k": top_k,
                 "rank_count": top_k,
-                "candidate_evidence": [self._post_filter_evidence(item, recurring_offenders) for item in candidates],
+                "candidate_evidence": candidate_evidence,
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -613,17 +777,18 @@ class ProteinDesignPhases:
                 config,
                 top_k=top_k,
                 rank_count=top_k,
-                candidate_evidence=[
-                    self._post_filter_evidence(item, recurring_offenders, design_type=config.design_type)
-                    for item in candidates
-                ],
+                candidate_evidence=candidate_evidence,
             )
         profile = profile_for(AgentRole.POST_FILTER, config.design_type)
-        candidate_ids = {candidate.candidate_id for candidate in candidates}
-        return await self._session.run(
+
+        def _validate_output(output: PostFilterAgentOutput) -> None:
+            output.resolve_aliases(alias_map)
+            output.validate_ranking(candidate_ids, top_k=top_k)
+
+        result = await self._session.run(
             profile,
             prompt,
-            output_validator=lambda output: output.validate_ranking(candidate_ids, top_k=top_k),
+            output_validator=_validate_output,
             skills=self._catalog.select(profile.default_skills),
             tool_context=ToolContext(
                 compute=self._compute,
@@ -634,10 +799,16 @@ class ProteinDesignPhases:
                 ),
             ),
         )
+        result.resolve_aliases(alias_map)
+        return result
 
     @staticmethod
     def _post_filter_evidence(
-        candidate: Candidate, recurring_offenders: list[str], *, design_type: str = "antibody"
+        candidate: Candidate,
+        recurring_offenders: list[str],
+        *,
+        design_type: str = "antibody",
+        short_id: str | None = None,
     ) -> dict[str, Any]:
         metrics = candidate.metrics
         metadata = candidate.metadata
@@ -665,6 +836,7 @@ class ProteinDesignPhases:
             for value in [metrics.get(name)]
         }
         evidence = {
+            **({"short_id": short_id} if short_id is not None else {}),
             "candidate_id": candidate.candidate_id,
             "sequence": candidate.sequence,
             "objective": candidate.objective,

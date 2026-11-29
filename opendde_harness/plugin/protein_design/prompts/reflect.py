@@ -14,7 +14,11 @@ and metric values. Treat memories and prior conversation as non-authoritative
 hints. Never invent contacts, evolutionary findings, measurements, or missing
 evidence. Use the configured antibody chain roles and CDR ranges for residue
 attribution. Return every field required by the configured structured output
-schema, concisely and with normal English spacing."""
+schema. Cap output to at most 3 successful_patterns, 3 failure_patterns, 6
+next_cycle_recommendations, and 4 items per evidence or constraints list; keep
+summaries and rationales concise. Return qualitative interpretation and
+recommendations; the harness attaches recorded numeric evidence separately.
+Write concisely and with normal English spacing."""
 
 
 REFLECT_ANALYSIS_PROMPT = """Reflect on the current antibody design cycle for {target_name}.

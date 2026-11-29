@@ -5,6 +5,10 @@ Harness, OpenDDE, LigandMPNN and PLIP source code and all model assets remain on
 the host. Mount the codebase at `/workspace`, Harness tool weights at `/weights` and, for local folding, OpenDDE data at `/opendde`, all
 read-only. Results use a separate writable mount at `/output`.
 
+The image supplies the PLIP launcher and Open Babel. The prepared runtime tree supplies `external/plip/plip/plipcmd.py`. Custom Docker launchers should bind the prepared tree read-only at `/workspace` for compatibility with existing images. The compute health endpoint runs `plipcmd.py --help` and reports startup errors under `workers.tools.plip.reason`.
+
+The folding worker uses the RC dependencies in `/opt/folding` (Python 3.14, Torch 2.15, CUDA 13.2 wheels). The compute service uses its separate Python 3.12 environment. GPU runs require a driver compatible with the folding wheels.
+
 ## Build
 
 Use a Linux x86-64 host with Docker Buildx/BuildKit, GNU `timeout`, network access

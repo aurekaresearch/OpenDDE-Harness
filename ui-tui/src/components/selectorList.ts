@@ -203,7 +203,7 @@ export class SelectorList extends Container implements Focusable {
     this.rebuild()
   }
 
-  override render(width: number): string[] {
+  override render(width: number): readonly string[] {
     const wanted = this.pageSize()
 
     if (wanted !== this.builtFor) {
@@ -309,7 +309,7 @@ export class OptionalText implements Component {
     this.inner.invalidate()
   }
 
-  render(width: number): string[] {
+  render(width: number): readonly string[] {
     return this.text ? this.inner.render(width) : []
   }
 }

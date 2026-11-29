@@ -254,7 +254,7 @@ export class TurnRunner {
     if (status === 'error') {
       // Whatever was waiting on this turn cannot be answered usefully now.
       this.opts.phase2().onTurnError(this.opts.sessionKey())
-    } else if (status === 'idle') {
+    } else if (status === 'idle' || status === 'done') {
       // A cancelled turn ends idle, not error. Its question is just as dead,
       // and leaving it up would hold the queue until someone pressed Escape.
       this.opts.phase2().onTurnEnded(this.opts.sessionKey())

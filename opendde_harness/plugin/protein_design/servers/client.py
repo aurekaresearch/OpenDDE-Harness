@@ -35,6 +35,7 @@ class ProteinDesignComputeError(RuntimeError):
 
 
 EVOLUTION_TREE_REQUEST_TIMEOUT_SECONDS = 150.0
+SOLUBLE_MPNN_REQUEST_TIMEOUT_SECONDS = 300.0
 
 
 class ProteinDesignComputeClient:
@@ -105,10 +106,10 @@ class ProteinDesignComputeClient:
         job_id: str,
         *,
         poll_interval: float = 1.0,
-        timeout: float = 3600.0,
+        timeout: float | None = 3600.0,
         stop_event: asyncio.Event | None = None,
     ) -> JobResult:
-        deadline = asyncio.get_running_loop().time() + timeout
+        deadline = None if timeout is None else asyncio.get_running_loop().time() + timeout
         while True:
             if stop_event is not None and stop_event.is_set():
                 await self.cancel_fold(job_id)
@@ -118,7 +119,7 @@ class ProteinDesignComputeClient:
                 return result
             if result.status in {JobState.FAILED, JobState.CANCELLED}:
                 raise ProteinDesignComputeError(result.error or f"fold job {job_id} {result.status}")
-            if asyncio.get_running_loop().time() >= deadline:
+            if deadline is not None and asyncio.get_running_loop().time() >= deadline:
                 raise TimeoutError(f"fold job {job_id} exceeded {timeout:.0f}s")
             await asyncio.sleep(poll_interval)
 
@@ -134,7 +135,12 @@ class ProteinDesignComputeClient:
         return EsmScoreResponse.model_validate(data)
 
     async def generate_soluble_mpnn(self, request: SolubleMPNNRequest) -> dict[str, Any]:
-        return await self._request("POST", "/generate/soluble_mpnn", json=request.model_dump())
+        return await self._request(
+            "POST",
+            "/generate/soluble_mpnn",
+            json=request.model_dump(),
+            timeout=SOLUBLE_MPNN_REQUEST_TIMEOUT_SECONDS,
+        )
 
     async def population(self, task_id: str | None = None) -> dict[str, Any]:
         params = {"task_id": task_id} if task_id else None

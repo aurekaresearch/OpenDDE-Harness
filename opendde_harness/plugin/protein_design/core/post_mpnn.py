@@ -16,6 +16,7 @@ async def prepare_post_mpnn(
     compute, parents: list[Candidate], config: WorkflowConfig, task_id: str, stop_event: asyncio.Event
 ) -> list[Candidate]:
     children = []
+    global_seen: set[tuple[tuple[str, str], ...]] = set()
     for parent in parents:
         if stop_event.is_set():
             raise RuntimeError("Task stopped during post-MPNN")
@@ -68,12 +69,15 @@ async def prepare_post_mpnn(
                     continue
                 if math.isfinite(score):
                     ranked.append((score, index, proposed, sample.get("metadata") or {}))
+            if not ranked:
+                raise ValueError("No distinct valid SolubleMPNN sequences for this parent")
             selected, seen = [], set()
             for score, index, proposed, metadata in sorted(ranked, key=lambda item: (item[0], item[1])):
                 fingerprint = tuple(sorted(proposed.items()))
-                if fingerprint in seen:
+                if fingerprint in seen or fingerprint in global_seen:
                     continue
                 seen.add(fingerprint)
+                global_seen.add(fingerprint)
                 selected.append(
                     Candidate(
                         candidate_id=f"{parent.candidate_id}__mpnn_{index:02d}",
@@ -100,7 +104,7 @@ async def prepare_post_mpnn(
                 if len(selected) == MPNN_SURVIVORS_PER_PARENT:
                     break
             if not selected:
-                raise ValueError("No distinct valid SolubleMPNN sequences for this parent")
+                continue
             if len(selected) < MPNN_SURVIVORS_PER_PARENT:
                 shortfall = f"only {len(selected)} of {MPNN_SURVIVORS_PER_PARENT} distinct valid SolubleMPNN sequences"
                 for child in selected:

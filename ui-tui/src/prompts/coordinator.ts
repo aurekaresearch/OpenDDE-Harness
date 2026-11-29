@@ -94,6 +94,10 @@ export class PromptCoordinator {
     return this.queue.length > 0
   }
 
+  get pendingKind(): PromptKind | undefined {
+    return this.queue[0]?.kind
+  }
+
   /** The prompt on screen, for tests and for the app's key router. */
   get active(): PromptView | undefined {
     return this.queue[0]?.view

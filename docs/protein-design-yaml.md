@@ -51,16 +51,11 @@ mutation; full redesign, inverse folding and terminal MPNN redesign obey the mut
 Inverse folding requires a successful parent structure. `bootstrap_full_redesign_cycles`
 and `stagnation_full_redesign_threshold` enable minibinder full-design resets.
 
-The compute host selects `opendde_abag.pt` for antibodies and `opendde.pt` for
-mini binders. An explicit `fold.checkpoint_path` (`checkpoint_path`) overrides this selection for the
-task and its refolds; custom compute-service checkpoint paths are also preserved.
-Mini binders reject antibody (`abag`) checkpoints and require local/docker folding;
-API model selection is not supported. Worker selection checks the actual checkpoint
-on the compute host before design starts, including existence, readability and a
-nonzero size. These checks do not establish scientific suitability.
-
-Local onboarding offers antibody, minibinder, or both checkpoints and reports each
-mode separately. Shared `common/` assets are reused. To prepare both on a compute host:
+Both design modes use the supplied `opendde_v2.pt` checkpoint for built-in folding.
+An explicit `fold.checkpoint_path` may select another compatible v2 checkpoint.
+The worker checks readability before starting and the RC loads the state dictionary
+strictly. Local onboarding shares the checkpoint and common data between both modes.
+To prepare both on a compute host:
 
 ```bash
 ddeharness compute prepare --mode local --design-mode both
@@ -268,6 +263,8 @@ Names in this table are relative to `design`.
 | `post_refold_filter.enabled` | `false` | Enable terminal refolding and agent ranking. Extra computation follows the search. |
 | `post_refold_filter.top_k` | `20`; positive integer | Maximum final selections; also determines the current bounded refold parent pool. Has no effect when disabled. |
 
+Terminal refolding waits through the compute queue without a client deadline. For local and Docker batches, the default worker execution windows are 900 seconds (resident worker) and 7200 seconds (one-shot). At the end of each window, a newly published candidate/seed prediction extends the wait by one more window. A window without a new prediction triggers backend cleanup. Startup has its own deadline. A long first prediction can exhaust the first window. Setting the active backend's `fold.persistent_worker_timeout_seconds` or `fold.subprocess_timeout_seconds` explicitly enforces a fixed execution limit. Remote API jobs retain their service polling and timeout settings. Ordinary design rounds keep the one-hour client deadline.
+
 Supported skill keys under `router_skill_probabilities`:
 
 | Key | Operation |
@@ -350,6 +347,7 @@ and local A3M paths. Local GPU/image settings do not allocate remote API GPUs.
 | Field | Default | Meaning / applicability |
 |---|---|---|
 | `model` | `opendde` | Only supported fold/refold backend. Usually safe to omit. |
+| `checkpoint_path` | Built-in `opendde_v2.pt` | Optional compute-readable compatible OpenDDE v2 checkpoint path for local folding. |
 | `execution_mode` | Environment override, otherwise `local` | `local`, `docker`, or `api`; mode of prediction on compute. |
 | `api_url` | Environment override, otherwise `https://api.aurekabio.cloud` | API gateway; explicit task URL has highest precedence. |
 | `api_poll_interval_seconds` | 5 | API status-poll interval. |

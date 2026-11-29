@@ -11,9 +11,9 @@ def test_local_cpu_fold_command_uses_runtime_python_and_no_gpu(tmp_path, monkeyp
     predictor.config = config
     monkeypatch.setenv("STRUCTPRED_OPENDDE_ROOT_DIR", str(tmp_path))
     monkeypatch.setenv("STRUCTPRED_OPENDDE_CODE_DIR", str(tmp_path / "code"))
-    monkeypatch.setattr(predictor, "_get_opendde_model_name", lambda: "opendde_v1")
-    monkeypatch.setattr(predictor, "_get_opendde_checkpoint_args", lambda: ("/weights/checkpoint/opendde.pt", []))
+    monkeypatch.setattr(predictor, "_get_opendde_checkpoint_args", lambda: ("/weights/checkpoint/opendde_v2.pt", []))
     command = predictor._build_opendde_command("unused", tmp_path / "job.json", tmp_path / "run")
+    assert command[command.index("--model_name") + 1] == "opendde_v2"
     assert sys.executable in command
     assert "--gpus" not in command
     assert command[command.index("--device") + 1] == "cpu"
@@ -21,29 +21,11 @@ def test_local_cpu_fold_command_uses_runtime_python_and_no_gpu(tmp_path, monkeyp
     assert "CUDA_VISIBLE_DEVICES=" in command
 
 
-def test_two_leased_gpus_launch_fold_cp_context_parallel_inference(tmp_path, monkeypatch):
-    from opendde_harness.cli import compute_environment
-    from opendde_harness.plugin.protein_design.servers.backends.fold import FoldConfig, StructurePredictor
+def test_context_parallel_setting_rejected_for_builtin_rc():
+    from opendde_harness.plugin.protein_design.servers.backends.fold import FoldConfig
 
-    monkeypatch.setattr(compute_environment, "resolve_device", lambda *args, **kwargs: "cuda")
-    config = FoldConfig(execution_mode="local", device="cuda", gpus="2,3", cp_degree=2)
-    predictor = object.__new__(StructurePredictor)
-    predictor.config = config
-    monkeypatch.setenv("STRUCTPRED_OPENDDE_ROOT_DIR", str(tmp_path))
-    monkeypatch.setenv("STRUCTPRED_OPENDDE_CODE_DIR", str(tmp_path / "code"))
-    monkeypatch.setattr(predictor, "_get_opendde_model_name", lambda: "opendde_v1")
-    monkeypatch.setattr(predictor, "_get_opendde_checkpoint_args", lambda: ("/weights/checkpoint/opendde.pt", []))
-
-    command = predictor._build_opendde_command("unused", tmp_path / "job.json", tmp_path / "run")
-
-    assert "CUDA_VISIBLE_DEVICES=2,3" in command
-    assert "OPENDDE_FOLDCP_MODE=distributed" in command
-    assert "OPENDDE_FOLDCP_SIZE_CP=2" in command
-    assert "OPENDDE_FOLDCP_DEVICES=2,3" in command
-    assert "--nproc_per_node=2" in command
-    assert command[command.index("--foldcp_mode") + 1] == "distributed"
-    assert command[command.index("--foldcp_size_cp") + 1] == "2"
-    assert command[command.index("--foldcp_size_dp") + 1] == "1"
+    with pytest.raises(ValueError, match="cp_degree=1"):
+        FoldConfig(execution_mode="local", device="cuda", gpus="2,3", cp_degree=2)
 
 
 @pytest.mark.parametrize("gpus", ["1", "1,2,3,4"])
@@ -57,8 +39,7 @@ def test_gpu_list_without_explicit_cp_keeps_single_process_inference(tmp_path, m
     predictor.config = config
     monkeypatch.setenv("STRUCTPRED_OPENDDE_ROOT_DIR", str(tmp_path))
     monkeypatch.setenv("STRUCTPRED_OPENDDE_CODE_DIR", str(tmp_path / "code"))
-    monkeypatch.setattr(predictor, "_get_opendde_model_name", lambda: "opendde_v1")
-    monkeypatch.setattr(predictor, "_get_opendde_checkpoint_args", lambda: ("/weights/checkpoint/opendde.pt", []))
+    monkeypatch.setattr(predictor, "_get_opendde_checkpoint_args", lambda: ("/weights/checkpoint/opendde_v2.pt", []))
 
     command = predictor._build_opendde_command("unused", tmp_path / "job.json", tmp_path / "run")
 

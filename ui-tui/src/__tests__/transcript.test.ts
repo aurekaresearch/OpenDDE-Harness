@@ -723,7 +723,7 @@ describe('where system output sits', () => {
     reply.appendText('a reply')
     reply.finish()
 
-    const text = (lines: string[]) => lines.filter(line => stripTerminalSequences(line).trim() !== '')
+    const text = (lines: readonly string[]) => lines.filter(line => stripTerminalSequences(line).trim() !== '')
     const conversation = text(reply.render(WIDTH))
     const note = systemLine(THEME, 'read src/app.ts').render(WIDTH)
     const block = systemBlock(THEME, 'model: gpt-5\nturns: 3').render(WIDTH)

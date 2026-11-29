@@ -87,10 +87,7 @@ SOLUBLE_MPNN_SOURCES = (
 ESM_SNAPSHOT_DIR = "huggingface/models--facebook--esm2_t33_650M_UR50D"
 
 
-CHECKPOINTS = {
-    "opendde.pt": (2625249069, "7b826620390afad877ee2babc6a4d0df81b94d3a0be030959853d6a7da0807cc"),
-    "opendde_abag.pt": (2625271509, "5cf37441ddef2a2f148b81dd4a218ad274f996fecaf17dec901ab6cf1351713d"),
-}
+CHECKPOINTS = {DEFAULT_CHECKPOINT: (None, "")}
 COMMON = {
     "components.cif": (490777362, "bb31ae5cf6c8bc669924313077cb4231ee5ffefd3a20118cd14f3ec89f8bb6a5"),
     "components.cif.rdkit_mol.pkl": (142498117, "d1cfb71f5993a3ebea7c47877022d7f597bbfbaf86e28a4770e957da6c50cd35"),
@@ -133,8 +130,12 @@ def opendde_root(saved: Mapping[str, Any] | None = None) -> Path:
 
 
 def asset_plan(checkpoint: str) -> list[Asset]:
-    size, digest = CHECKPOINTS[checkpoint]
-    assets = [Asset(f"checkpoint/{checkpoint}", f"{MODEL_ROOT}/{checkpoint}", digest, size)]
+    if checkpoint == DEFAULT_CHECKPOINT:
+        # This RC distributes code separately from its operator-supplied weights.
+        assets = [Asset(f"checkpoint/{checkpoint}", "", "")]
+    else:
+        size, digest = CHECKPOINTS[checkpoint]
+        assets = [Asset(f"checkpoint/{checkpoint}", f"{MODEL_ROOT}/{checkpoint}", digest, size)]
     assets.extend(
         Asset(f"common/{name}", f"{MODEL_ROOT}/common/{name}", digest, size) for name, (size, digest) in COMMON.items()
     )
@@ -247,6 +248,8 @@ def inspect_assets(
                 error = "missing or empty"
             elif asset.size is not None and path.stat().st_size != asset.size:
                 error = "size mismatch"
+            elif verify_hashes and not asset.sha256:
+                error = "release SHA256 unavailable for operator-supplied checkpoint"
             elif verify_hashes and not valid_asset(path, asset):
                 error = "SHA256 mismatch"
         except OSError as exc:
@@ -377,7 +380,7 @@ def clone_repository(url: str, revision: str, destination: Path) -> None:
 
 def prepare_sources(root: Path) -> None:
     """Clone the pinned upstream checkouts under a Harness source checkout for development."""
-    from opendde_harness.cli.compute_code import EXTERNAL_MARKER
+    from opendde_harness.cli.compute_code import EXTERNAL_MARKER, _files, _prepare_upstream
 
     root = root.expanduser().resolve()
     if not (root / "opendde_harness").is_dir() or not (root / "docker/versions.env").is_file():
@@ -394,6 +397,17 @@ def prepare_sources(root: Path) -> None:
         ("plip", "pharmai/plip", revisions["PLIP_REV"]),
         ("foldmason", "steineggerlab/foldmason", environment["foldmason_revision"]),
     ):
+        if name == "opendde":
+            destination = root / "external" / name
+            with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+                staged = Path(temporary) / name
+                _prepare_upstream(name, revision, staged, None)
+                if destination.exists():
+                    if _files(destination) != _files(staged):
+                        raise ValueError(f"Existing OpenDDE sources differ from the bundled RC: {destination}")
+                else:
+                    staged.rename(destination)
+            continue
         clone_repository(f"https://github.com/{repository}.git", revision, root / "external" / name)
     _download.report(f"Mounted codebase ready: {root}")
 
@@ -446,7 +460,7 @@ def _prepare_downloads(root: Path, checkpoint: str, workers: int, paths: dict[st
             if is_checkpoint
             else Path(paths["opendde_common"]) / Path(asset.relative_path).name
         )
-        if is_checkpoint and destination.name not in CHECKPOINTS:
+        if is_checkpoint and not asset.url:
             if not destination.is_file() or not destination.stat().st_size or not os.access(destination, os.R_OK):
                 raise ValueError(
                     f"Explicit custom checkpoint is missing or unreadable: {destination}; no download source was assumed."
@@ -541,7 +555,7 @@ def prepare(
                 "".join(
                     f"{asset.sha256}  {asset.relative_path}\n"
                     for asset in plan
-                    if (base / asset.relative_path).is_file()
+                    if asset.sha256 and (base / asset.relative_path).is_file()
                 )
             )
         state = {

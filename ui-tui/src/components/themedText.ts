@@ -32,7 +32,7 @@ export class ThemedText extends Text {
     this.raw = raw
   }
 
-  override render(width: number): string[] {
+  override render(width: number): readonly string[] {
     const painted = this.paint(this.raw)
 
     // `setText` drops pi's wrap cache, so only touch it when the paint moved.

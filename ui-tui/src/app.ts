@@ -7,7 +7,7 @@
 // Layout, top to bottom: session panel → transcript → queued messages →
 // the busy indicator's own row → editor → footer.
 
-import type { TUI } from '@earendil-works/pi-tui'
+import type { ProgramStatus, TUI } from '@earendil-works/pi-tui'
 import type { Container } from '@earendil-works/pi-tui'
 
 import type { CommandContext } from './commands/index.js'
@@ -19,7 +19,7 @@ import type { GlobalKeyHandler } from './lib/keybindings.js'
 import type { RendererOwner } from './renderer.js'
 import type { JsonValue } from './rpc/index.js'
 import type { Theme } from './theme.js'
-import type { UsageTotals } from './turn.js'
+import type { TurnStatus, UsageTotals } from './turn.js'
 
 import { CommandSurface } from './app/commandSurface.js'
 import { Layout } from './app/layout.js'
@@ -91,6 +91,10 @@ export class HarnessApp {
   private readonly turn: TurnController
   private readonly turns: TurnRunner
 
+  private turnStatus: TurnStatus = 'idle'
+  private disconnected = false
+  private reportedStatus?: ProgramStatus
+
   private usage: null | UsageTotals = null
 
   constructor(opts: HarnessAppOptions) {
@@ -108,7 +112,11 @@ export class HarnessApp {
     const clock = opts.clock ?? systemClock()
 
     this.turn = new TurnController({ chat: this.chat, clock, gateway: this.gateway, theme: this.theme, tui: this.tui })
-    this.turn.onStatus = status => this.turns.onTurnStatus(status)
+    this.turn.onStatus = status => {
+      this.turnStatus = status
+      this.turns.onTurnStatus(status)
+      this.reportProgramStatus()
+    }
     this.turn.onUsage = usage => {
       this.usage = usage
       this.tui.requestRender()
@@ -160,6 +168,8 @@ export class HarnessApp {
       gateway: this.gateway,
       isTurnActive: () => this.turn.active,
       onSessionReplaced: () => {
+        this.turnStatus = 'idle'
+        this.reportProgramStatus()
         this.usage = null
       },
       phase2: () => this.phase2,
@@ -349,6 +359,7 @@ export class HarnessApp {
     this.phase3.mount()
     this.tui.setFocus(this.editor)
     this.shell.installInputListener()
+    this.reportProgramStatus()
 
     this.gateway.onNotification = (method, params) => this.handleNotification(method, params)
   }
@@ -514,6 +525,8 @@ export class HarnessApp {
       return
     }
 
+    this.disconnected = true
+    this.reportProgramStatus()
     this.phase2.onDisconnect()
     this.tui.requestRender()
   }
@@ -523,6 +536,7 @@ export class HarnessApp {
   /** Something that gates sending changed hands. The queue may now have a way
    *  out, and the key router may need to step back in. */
   private onGateChange(): void {
+    this.reportProgramStatus()
     this.phase3.setSlotActive(this.phase2.slotActive)
 
     if (!this.phase2.blocked) {
@@ -532,6 +546,28 @@ export class HarnessApp {
     }
 
     this.tui.requestRender()
+  }
+
+  private reportProgramStatus(): void {
+    if (this.shell.quitting) {
+      return
+    }
+
+    const prompt = this.phase2.prompts.pendingKind
+    let status: ProgramStatus
+    if (this.disconnected) {
+      status = { state: 'error' }
+    } else if (prompt) {
+      status = { state: 'blocked', kind: prompt === 'approval' ? 'permission' : 'question' }
+    } else if (this.phase2.selectors.loginActive) {
+      status = { state: 'blocked', kind: 'auth' }
+    } else {
+      status = { state: this.turnStatus === 'running' ? 'working' : this.turnStatus }
+    }
+    if (this.reportedStatus?.state !== status.state || this.reportedStatus.kind !== status.kind) {
+      this.tui.terminal.setProgramStatus({ app: 'opendde', ...status })
+      this.reportedStatus = status
+    }
   }
 
   // ── commands ───────────────────────────────────────────────────────

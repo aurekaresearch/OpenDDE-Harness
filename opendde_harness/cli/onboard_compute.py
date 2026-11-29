@@ -711,7 +711,7 @@ def wait_for_service(url: str, token: str, mode: str, api_url: str = "", *, time
                 device = str(workers.get("device", ""))
                 gpu_ready = device == "cpu" or mode != "local" or bool(payload.get("gpu"))
                 tool_errors = [
-                    name
+                    f"{name} ({item['reason']})" if item.get("reason") else name
                     for name, item in (workers.get("tools") or {}).items()
                     if isinstance(item, dict) and item.get("required") and not item.get("ready")
                 ]

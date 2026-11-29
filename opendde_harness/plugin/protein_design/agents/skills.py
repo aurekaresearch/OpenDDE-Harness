@@ -62,6 +62,7 @@ class LearnedSkill:
     roles: tuple[str, ...]
     native_id: str
     score: float = 0.0
+    description: str = ""
 
 
 class ProteinDesignSkillCatalog(SkillDocumentCatalog):
@@ -94,7 +95,7 @@ class ProteinDesignSkillCatalog(SkillDocumentCatalog):
         learned: Iterable[LearnedSkill],
         *,
         max_skills: int = 8,
-        max_chars: int = 12_000,
+        max_chars: int = 24_000,
     ) -> "ProteinDesignSkillCatalog":
         merged = object.__new__(ProteinDesignSkillCatalog)
         merged._root = self._root
@@ -114,6 +115,7 @@ class ProteinDesignSkillCatalog(SkillDocumentCatalog):
                 source="memory",
                 roles=item.roles,
                 native_id=item.native_id,
+                description=item.description,
             )
             accepted += 1
         return merged

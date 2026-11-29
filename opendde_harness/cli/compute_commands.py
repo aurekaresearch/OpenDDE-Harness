@@ -82,7 +82,10 @@ def prepare(
         if design_mode
         else ([] if checkpoint else (saved.get("design_modes") or []))
     )
-    checkpoint = checkpoint or Path(saved.get("opendde_checkpoint") or DEFAULT_CHECKPOINT).name
+    saved_checkpoint = Path(saved.get("opendde_checkpoint") or DEFAULT_CHECKPOINT).name
+    checkpoint = checkpoint or (
+        DEFAULT_CHECKPOINT if saved_checkpoint in {"opendde.pt", "opendde_abag.pt"} else saved_checkpoint
+    )
     if design_mode:
         checkpoint = DESIGN_CHECKPOINTS[modes[0]]
     if mode == "local" and checkpoint not in compute_assets.CHECKPOINTS:

@@ -129,24 +129,6 @@ def test_homolog_alternatives_use_human_sequence_positions():
     assert result[0]["query_aligned_alternatives"] == ["L10A"]
 
 
-def test_memory_lesson_labels_first_residue_one():
-    from opendde_harness.plugin.protein_design.core.contracts import Candidate
-    from opendde_harness.plugin.protein_design.core.design_cases import _lesson
-
-    result = _lesson(
-        selected_skill_id="cdr-point-mutation",
-        mutations=[{"chain": "B", "position": 0, "from": "A", "to": "G"}],
-        best_child=Candidate(candidate_id="child", sequence="GC", objective=1),
-        parent_objective=2,
-        objective_delta_parent=-1,
-        retained_ids={"child"},
-        triggers=[],
-        verdict="pass",
-        rejection_summary={},
-    )
-    assert "B1 A>G" in result["summary"]
-
-
 @pytest.mark.parametrize("index,label", [(0, "B:1:A>G"), (3, "B:4:A>G")])
 def test_evolution_mutation_labels_are_one_based(index, label):
     from opendde_harness.plugin.protein_design.servers.backends.evolution_analysis import _mutations

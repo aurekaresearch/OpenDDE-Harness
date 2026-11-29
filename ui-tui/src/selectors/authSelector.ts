@@ -401,6 +401,7 @@ export function createAuthSelector({ deps, entry, entryProvider, lease }: AuthSe
 
   return {
     component: stage,
+    login: entry === 'login',
     dispose: () => {
       // A mutation already sent is not rolled back by closing the picker; the
       // sequence guard is what stops its answer from painting a newer screen.

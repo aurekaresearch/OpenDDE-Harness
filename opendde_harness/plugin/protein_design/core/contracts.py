@@ -415,6 +415,14 @@ class PostFilterAgentOutput(ContractModel):
     decisions: list[PostFilterDecision] = Field(min_length=1)
     risk_notes: list[Annotated[str, Field(max_length=240)]] = Field(default_factory=list, max_length=8)
 
+    def resolve_aliases(self, alias_map: Mapping[str, str]) -> None:
+        if not alias_map:
+            return
+        for item in self.decisions:
+            key = item.candidate_id.strip()
+            if key in alias_map:
+                item.candidate_id = alias_map[key]
+
     def validate_ranking(self, candidate_ids: set[str], *, top_k: int | None = None) -> None:
         expected = len(candidate_ids) if top_k is None else min(top_k, len(candidate_ids))
         counts = Counter(item.candidate_id for item in self.decisions)

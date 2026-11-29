@@ -162,6 +162,7 @@ class ExtractionDispatcher:
         self._workspace = workspace
         self._store = store
         self._backend = backend
+        self.paused = False
         self._now_fn = now_fn
         self._clock: Callable[[], datetime] = now_fn or datetime.now
         self._outbox: "MemoryOutbox | None" = None
@@ -248,7 +249,7 @@ class ExtractionDispatcher:
 
     def kick(self) -> None:
         """Make sure the outbox is being drained, without waiting for it."""
-        if self._backend is None:
+        if self._backend is None or self.paused:
             return
         if self._task is not None and not self._task.done():
             # A drain that is holding a batch has to look again: the line just

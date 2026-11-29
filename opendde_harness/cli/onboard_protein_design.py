@@ -21,6 +21,8 @@ def deployment_paths(saved: dict[str, str], prepared: dict[str, str]) -> tuple[P
     """Resolve the Harness weights root and the OpenDDE data paths without locating a source checkout."""
     data = opendde_root(saved)
     checkpoint = Path(saved.get("opendde_checkpoint") or DEFAULT_CHECKPOINT).name
+    if checkpoint in {"opendde.pt", "opendde_abag.pt"}:
+        checkpoint = DEFAULT_CHECKPOINT
     paths = {
         "opendde_data": str(data),
         "opendde_common": str(data / "common"),

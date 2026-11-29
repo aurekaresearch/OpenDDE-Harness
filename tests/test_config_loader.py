@@ -8,7 +8,6 @@ from opendde_harness.config.loader import ConfigSchemaError, load_config, save_c
 from opendde_harness.config.opendde_harness import OpenDDEHarnessConfig, load_opendde_harness_config
 from opendde_harness.config.schema import Config, ProviderEntry
 from opendde_harness.config.update import init_extension_block_defaults, set_skill_blocked
-from opendde_harness.plugin.memory.longterm import _library
 from tests._config import config_dict, declared, keyed
 
 
@@ -81,7 +80,7 @@ def test_unknown_key_is_rejected(config_path):
 @pytest.mark.parametrize(
     ("data", "key"),
     [
-        ({"skillForge": {_library.EXECUTABLE: {"enabled": True}}}, f"skillForge.{_library.EXECUTABLE}"),
+        ({"skillForge": {"everos": {"enabled": True}}}, "skillForge.everos"),
         (
             {"agents": {"defaults": {"model": "openai/gpt-5.5", "contextWindowTokens": 65536}}, "channels": {}},
             "channels",
@@ -152,8 +151,8 @@ def test_seeded_feature_defaults_load_and_patch_in_place(config_path):
     init_extension_block_defaults()
     on_disk = json.loads(config_path.read_text())
 
-    assert on_disk["memory"] == {"backend": None, "userId": "default", "agentId": "default", "memoryTopK": 5}
-    assert on_disk["plugins"]["config"]["long-term-memory"] == {"base_url": "http://localhost:18791"}
+    assert on_disk["memory"] == {"backend": "protea", "userId": "default", "agentId": "default", "memoryTopK": 5}
+    assert on_disk["plugins"]["config"]["protea"] == {"project_id": "default"}
     assert "memory" not in on_disk["skillForge"], "durable extraction is the backend's, configured under plugins"
 
     assert set_skill_blocked("Weather", True) == ["Weather"]

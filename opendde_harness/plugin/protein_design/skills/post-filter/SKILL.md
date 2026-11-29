@@ -35,7 +35,9 @@ their underlying measurements; avoid double-counting.
 ## Output
 
 - `strategy_summary`: explain the evidence and tradeoffs within 600 characters.
-- `decisions`: exactly `top_k` distinct supplied candidates, with `candidate_id`,
+- `decisions`: exactly `top_k` distinct supplied candidates, using each
+  candidate's `short_id` (e.g. `C001`) in `candidate_id` rather than retyping
+  long IDs (Python maps `short_id` back to the canonical `candidate_id`), with
   unique contiguous `rank` from 1 to `top_k`, `rationale` (at most 240 characters),
   and at most two `strengths` and two `risks` (160 characters per item).
 - `risk_notes`: at most eight evidence-backed batch-wide risks, 240 characters

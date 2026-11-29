@@ -184,9 +184,7 @@ export async function bootTui(session: TuiSession, opts: BootOptions): Promise<B
 
 /** What `settleScheme` needs of a TUI. Narrower than the real one so a test can
  *  answer the question without owning a terminal. */
-export interface BackgroundQuery {
-  queryTerminalBackgroundColor(options: { timeoutMs: number }): Promise<RgbColor | undefined>
-}
+export type BackgroundQuery = Pick<TUI, 'queryTerminalColors'>
 
 export interface SettleSchemeOptions {
   /** How long an answer is still applied after the first paint. Zero asks
@@ -259,17 +257,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
  */
 const MAX_SCHEME_ASKS = 3
 
-/**
- * Ask until the terminal gives a color or the deadline passes.
- *
- * One ask is not enough. pi settles the pending query on any reply shaped like
- * an answer, including one whose color it cannot parse, so a garbled reply
- * consumes the question without answering it. That is indistinguishable from
- * silence unless we ask again — and re-asking is safe only here, because a
- * query that was consumed leaves nothing pending, while one that timed out
- * would. The deadline bounds the loop; each further pass costs one reply
- * arriving and a seven-byte question going back.
- */
+/** Retry an incomplete color report within the original startup budget. */
 async function askUntilAnswered(tui: BackgroundQuery, budgetMs: number): Promise<RgbColor | undefined> {
   // The first ask gets the whole budget as given; only a re-ask reads the
   // clock. Read twice, the clock could tick between the caller's reading and
@@ -278,10 +266,10 @@ async function askUntilAnswered(tui: BackgroundQuery, budgetMs: number): Promise
   const deadline = Date.now() + budgetMs
 
   for (let ask = 0, left = budgetMs; ask < MAX_SCHEME_ASKS && left > 0; ask += 1, left = deadline - Date.now()) {
-    const background = await tui.queryTerminalBackgroundColor({ timeoutMs: left }).catch(() => undefined)
+    const colors = await tui.queryTerminalColors({ timeoutMs: left }).catch(() => undefined)
 
-    if (background) {
-      return background
+    if (colors?.background) {
+      return colors.background
     }
   }
 

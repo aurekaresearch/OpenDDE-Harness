@@ -243,7 +243,7 @@ class PluginsConfig(_Base):
     """
 
     disabled: list[str] = Field(default_factory=list)
-    """Plugin ids the user opted out of (e.g. ``["long-term-memory"]``)."""
+    """Plugin ids the user opted out of (e.g. ``["protea"]``)."""
 
     config: dict[str, dict[str, Any]] = Field(default_factory=dict)
     """Per-plugin configuration, keyed by plugin id. Each plugin's
@@ -253,51 +253,15 @@ class PluginsConfig(_Base):
 class MemoryConfig(_Base):
     """Which memory backend is active + per-track identity wiring.
 
-    ``backend`` names the activated ``memory_backend`` contribution that owns
-    automatic durable extraction. Unset -- the default -- the owner is the host's
-    own markdown writer, which needs no service installed: it annotates each
-    completed turn into ``episodes.md`` and rewrites the ``user.md`` section
-    behind a tag that has heated up. Naming a backend here replaces that writer
-    rather than joining it; two writers on one profile is the state this setting
-    exists to prevent.
-
-    The two id fields are bare, backend-native strings. The host passes
-    ``user_id`` for the user-track recall and ``agent_id`` for the
-    agent-track recall (``backend.recall`` takes one XOR the other).
-    The bundled long-term backend routes each to its matching store; flat backends (mem0 /
-    MemOS / Letta) use ``user_id`` and return empty for the agent call.
-    These two fields are the only place either id is configured. A
-    backend receives them through ``ctx.services`` and must not read an
-    id from its own config slice: a second place holding the same value
-    lets a user edit one of them and silently split writes from reads,
-    after which every stored memory is unrecallable with no warning.
+    The bundled Protea backend owns durable extraction. The host supplies
+    separate identities for user and agent retrieval.
     """
 
-    backend: str | None = None
-    """Who owns automatic durable extraction. Three kinds of value:
-
-    - unset (``None``), the default: the host's own writer
-      (``HostMarkdownBackend``). The turns a session completes are annotated into
-      ``episodes.md`` and the profile sections behind a hot tag are rewritten in
-      ``user.md``. Nothing to install.
-    - ``"off"``: no owner at all. Nothing is extracted, no model call is made for
-      memory, and neither file is written; ``user.md`` is still read into the
-      prompt exactly as whoever maintains it by hand left it.
-    - any other value: the name of an activated ``memory_backend`` contribution,
-      which replaces the host writer rather than joining it.
-
-    ``"off"`` is a written word and not the absence of one on purpose. A config
-    that says nothing about memory is a config whose author never chose, and that
-    one gets the default owner."""
+    backend: str | None = "protea"
+    """Use the named backend, or disable extraction with an explicit null or off."""
 
     foresight: bool = False
-    """Ask the annotator for predictions as well as episodes, and keep them in
-    ``user.md``'s ``## Foresight`` section.
-
-    Off by default, and deliberately: with it off the annotation tool has one
-    slot and the model is not asked to guess at all, which is both cheaper and
-    the only version of this whose output is checkable against what was said.
-    Only the host writer reads it; a plugin backend has its own policy."""
+    """Accepted for compatibility with historical configurations."""
 
     user_id: str = "default"
     """Bare user identity passed as ``backend.recall(user_id=...)`` for

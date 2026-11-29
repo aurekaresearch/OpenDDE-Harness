@@ -16,9 +16,7 @@ Steps:
 Step 1 writes through the gateway's own handlers (``tui_rpc.methods.model``),
 which is what makes it the same flow as the TUI's; every other write goes
 through the ``update_providers`` / ``update`` ops libraries. This module owns
-the UX layer, not config-schema knowledge. The long-term memory step is the
-memory plugin's own (``plugin.memory.longterm.onboard``); this module only
-calls it.
+the wizard UI. The memory step selects the native Protea backend.
 
 Navigation: questionary 2.1.1 has no first-class cross-screen "back", so the
 wizard is a screen state machine and back is expressed as a ``Back`` row on
@@ -334,28 +332,18 @@ def _retire_existing_setup() -> Optional[Path]:
 
     from opendde_harness.config.loader import get_config_path
     from opendde_harness.config.paths import get_data_dir
-    from opendde_harness.plugin.memory.longterm import _library, _server
-    from opendde_harness.plugin.memory.longterm.settings import memory_root
 
     data = get_data_dir()
-    memory = memory_root()
     candidates = [
         get_config_path(),
         data / "config.migrations.json",
         data / "compute-assets.json",
         data / "compute" / "local.json",
         data / "compute" / "local.lock",
-        memory / _library.CONFIG_FILENAME,
-        memory / _library.OME_CONFIG_FILENAME,
     ]
     present = [path for path in candidates if path.exists()]
     if not present:
         return None
-    if any(path.parent == memory for path in present):
-        try:
-            _server.stop_recorded_server(memory)
-        except Exception:  # noqa: BLE001 - a server that will not stop is not a reason to keep its settings
-            pass
     backup = data / f"backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     moved: list[str] = []
     for path in present:
@@ -1187,18 +1175,24 @@ def _reconnect(provider: str, *, sign_in: bool) -> bool:
 
 
 def _memory_step(*, skip: bool, non_interactive: bool, warnings: list[str]) -> object:
-    """The memory plugin's own wizard step. Imported here rather than at the
-    top: the step uses this module's console and prompts, so the two would
-    import each other."""
-    from opendde_harness.plugin.memory.longterm import onboard as memory_onboard
+    from opendde_harness.config.update import set_memory_backend
 
-    return memory_onboard.step(skip=skip, non_interactive=non_interactive, warnings=warnings)
+    if not skip and not non_interactive:
+        enabled = _choice.row(
+            _t("Enable Portkey memory?", "启用 Portkey 记忆？"),
+            [(_t("Yes", "是"), True), (_t("No", "否"), False)],
+            default=True,
+        )
+        if enabled is None:
+            return _BACK
+        skip = not enabled
+    set_memory_backend("off" if skip else "protea")
+    console.print(_t("  Memory disabled.", "  记忆已关闭。") if skip else "  Memory: Portkey (Protea)")
+    return None
 
 
 def _memory_enabled() -> bool:
-    from opendde_harness.plugin.memory.longterm import onboard as memory_onboard
-
-    return memory_onboard.memory_enabled()
+    return (_load_raw_config().get("memory") or {}).get("backend", "protea") == "protea"
 
 
 def _load_current_default_model() -> Optional[str]:

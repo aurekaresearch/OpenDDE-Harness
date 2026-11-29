@@ -37,7 +37,7 @@ describe('code block presentation', () => {
   })
 })
 
-function whole(text: string, theme: MarkdownTheme = THEME): string[] {
+function whole(text: string, theme: MarkdownTheme = THEME): readonly string[] {
   return new Markdown(text, PAD, 0, theme).render(WIDTH)
 }
 

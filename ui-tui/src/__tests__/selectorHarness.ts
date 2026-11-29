@@ -69,7 +69,7 @@ export interface SelectorHarness {
   transport: FakeTransport
   tui: TuiMainScreen
   /** What a component draws, escape codes stripped. */
-  draw(component: { render(width: number): string[] }, width?: number): string
+  draw(component: { render(width: number): readonly string[] }, width?: number): string
   /** Push one sign-in step, the way the gateway's `login.step` notification
    *  reaches whatever stage is showing a login. */
   pushLoginStep(step: LoginStepPush): void

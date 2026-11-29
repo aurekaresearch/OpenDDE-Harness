@@ -877,14 +877,12 @@ def test_fold_results_visible_before_downstream_failure(tmp_path, monkeypatch, f
     if failure_phase == "quality":
         monkeypatch.setattr(phases, "quality_cycle", fail)
     elif failure_phase == "memory":
-        monkeypatch.setattr(memory, "record", fail)
+        monkeypatch.setattr(memory, "record_native_cycle", fail)
     else:
         monkeypatch.setattr(compute, "update_population", update)
     orchestrator = DesignOrchestrator(compute, memory, phases)
     if failure_phase == "quality":
         monkeypatch.setattr(orchestrator, "_needs_quality_check", lambda *args: True)
-    if failure_phase == "memory":
-        monkeypatch.setattr(orchestrator, "_case_triggers", lambda **kwargs: ["test"])
     with pytest.raises(RuntimeError, match="downstream unavailable"):
         asyncio.run(
             orchestrator.run(
@@ -969,3 +967,98 @@ def test_post_refold_is_visible_before_pose_and_filter(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "_post_refold_pose_evidence", pose)
     asyncio.run(orchestrator.run("refold", make_config(), stop_event=asyncio.Event(), adjustments={}))
     assert checked == [True]
+
+
+@pytest.mark.asyncio
+async def test_reflection_receives_selected_parent_even_when_child_becomes_best():
+    from unittest.mock import AsyncMock
+
+    orch, _, phases = make_orchestrator()
+    phases.reflect_cycle = AsyncMock(return_value="advice")
+    await orch.run(
+        "parent-test",
+        make_config(cycles=1, candidates_per_cycle=1, minimize=False, reflection_interval=1, post_filter_enabled=False),
+        stop_event=asyncio.Event(),
+        adjustments={},
+    )
+    args = phases.reflect_cycle.await_args.args
+    assert args[3]["candidate_id"] == args[2][0].metadata["parent_id"]
+    assert args[3]["objective"] < args[2][0].objective
+
+
+@pytest.mark.asyncio
+async def test_selected_parent_prompt_and_grounded_feedback():
+    from unittest.mock import AsyncMock
+
+    from opendde_harness.plugin.protein_design.agents.phases import ProteinDesignPhases
+    from opendde_harness.plugin.protein_design.agents.reflection import ReflectionAdvice
+    from opendde_harness.plugin.protein_design.core.contracts import AnalyzeAgentOutput
+
+    config = make_config()
+    parent = make_candidate("selected", 2.0)
+    parent.metrics.update(iptm=0.23, ranking_score=0.37)
+    best = make_candidate("best", 1.6)
+    best.metrics.update(iptm=0.99, ranking_score=0.88)
+    child = make_candidate("child", 1.75)
+    child.metadata["parent_id"] = parent.candidate_id
+    child.metadata["gate_evidence"] = {"total_contacts": 5}
+    analysis = AnalyzeAgentOutput(downstream_header="fixed")
+    session = AsyncMock()
+    phases = ProteinDesignPhases(session, None, DesignMemory(None, agent_id="test"))
+    session.run.side_effect = RuntimeError("captured")
+    with pytest.raises(RuntimeError, match="captured"):
+        await phases.design_cycle(config, 1, analysis, [parent.model_dump()], best)
+    prompt = session.run.await_args.args[1]
+    assert "ipTM=0.23" in prompt and "rank=0.37" in prompt and "0.99" not in prompt
+    session.run.side_effect = None
+    section = {"available": False, "summary": "unavailable"}
+    session.run.return_value = ReflectionAdvice(
+        **{
+            k: section
+            for k in (
+                "sequence_plausibility",
+                "developability",
+                "search_trajectory_analysis",
+                "evolutionary_tree_analysis",
+            )
+        }
+    )
+    result = await phases.reflect_cycle(config, 1, [child], parent, analysis, None)
+    prompt = session.run.await_args.args[1]
+    assert "parent_id: selected" in prompt and "parent_ranking_score: 0.37" in prompt
+    assert result.candidates[0]["objective_improvement"] == 0.25
+    assert result.candidates[0]["gate_evidence"]["total_contacts"] == 5
+    assert '"total_contacts":5' in result.to_design_directives()
+    assert "H-bond=0" not in result.to_design_directives()
+
+
+def test_reflection_advice_enforces_list_bounds():
+    from pydantic import ValidationError
+
+    from opendde_harness.plugin.protein_design.agents.reflection import ReflectionAdvice
+
+    section = {"available": True, "summary": "ok", "evidence": ["e1", "e2", "e3", "e4"], "constraints": ["c1", "c2"]}
+    pattern = {
+        "cdr": "H3",
+        "mechanism": "packing",
+        "candidate_ids": ["c1"],
+        "mutations": ["A100Y"],
+        "metric_evidence": ["iptm +0.05"],
+        "rationale": "better interface packing",
+    }
+    base = {
+        "successful_patterns": [pattern] * 3,
+        "failure_patterns": [pattern] * 3,
+        "sequence_plausibility": section,
+        "developability": section,
+        "search_trajectory_analysis": section,
+        "evolutionary_tree_analysis": section,
+    }
+    advice = ReflectionAdvice.model_validate(base)
+    assert len(advice.failure_patterns) == 3
+    with pytest.raises(ValidationError):
+        ReflectionAdvice.model_validate({**base, "failure_patterns": [pattern] * 4})
+    with pytest.raises(ValidationError):
+        ReflectionAdvice.model_validate(
+            {**base, "developability": {**section, "constraints": ["c1", "c2", "c3", "c4", "c5"]}}
+        )

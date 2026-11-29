@@ -40,7 +40,7 @@ you need; do not overwrite existing credentials or unrelated configuration:
     }
   },
   "memory": {
-    "backend": "longterm"
+    "backend": "protea"
   }
 }
 ```
