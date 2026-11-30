@@ -1,13 +1,5 @@
 # OpenDDE Harness
 
-This branch runs the OpenDDE v2 release candidate for built-in folding. The RC reuses the pinned CUDA 12.8 compute environment in `aurekaresearch/opendde-harness:v1`. Place the matching `opendde_v2.pt` under `$OPENDDE_ROOT_DIR/checkpoint/` (default `~/.cache/opendde/checkpoint/`). The RC supplies model code separately from weights. For an unmanaged local worker, set `STRUCTPRED_OPENDDE_PYTHON` to the interpreter containing the RC's dependencies. Built-in folding uses one device per inference worker.
-
-Install the Harness with `uv sync --locked` from this checkout using Python 3.12. The bundled Portkey (Protea) backend stores a project archive in `<workspace>/.protea/<project_id>/memory.mv2`. The optional `plugins.config.protea.model_dir` points to a provisioned Protea BGE embedding directory. The native engine retains separate user and agent identities. Existing EverOS archives remain on disk and require a separate data migration if their contents are needed.
-
-Protea runs in the Harness process under `opendde_harness.memory_engine.protea`. The checkout includes prebuilt `protea-mv2` wheels for Apple Silicon and x86-64 Linux. Other platforms use the Rust source fallback and require a compatible build toolchain.
-
-For sequence and structure recall, install MMseqs2 and Foldseek on the **Harness controller**. Its worker process must find `mmseqs` and `foldseek` on PATH, or receive the executable paths in `PROTEA_MMSEQS` and `PROTEA_FOLDSEEK`. Remote compute structures must be readable by that controller under the workspace or a configured Protea artifact root. Native extraction has a separate zero transport-retry budget and may request one schema correction. Check the agent case count and individual jobs' `needs_attention` alongside the observation count when verifying a run.
-
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 ![Status](https://img.shields.io/badge/status-preview-orange)
@@ -17,6 +9,8 @@ For sequence and structure recall, install MMseqs2 and Foldseek on the **Harness
 ![tui](docs/assets/tui.png)
 
 Harness for agentic antibody design: prepare targets, optimize CDR sequences, predict structures with OpenDDE, and inspect results. Supports VHH, scFv and paired VH/VL binders while preserving configured fixed residues.
+
+This checkout uses OpenDDE v2 (bundled in the `aurekaresearch/opendde-harness:v2` compute image at `/opt/opendde`) for built-in folding with per-cycle fold seed rotation (`fold.rotate_seeds: true`), and embedded [Protea project memory](opendde_harness/memory_engine/protea/README.md) for recalling prior work by text, protein sequence, or structure.
 
 - Guided setup and reviewed design plans in natural language.
 - Generate antibody sequences through LLM reasoning and structural verification.
@@ -49,6 +43,17 @@ currently supported. Use
 [`uv`](https://docs.astral.sh/uv/getting-started/installation/) to install the
 `opendde-harness` package and its `ddeharness` command in an isolated environment.
 No environment activation is needed.
+
+### Run this branch from source
+
+From the repository root, install the locked dependencies (including prebuilt `protea-mv2` wheels fetched automatically from the public [`FarmerTao/protea`](https://github.com/FarmerTao/protea/releases) GitHub Release on Linux x86-64 and Apple Silicon) and check the client.
+
+```bash
+uv sync --locked --python 3.12
+uv run ddeharness --version
+```
+
+For the quick start below, prefix each `ddeharness` command with `uv run` when working from this checkout. For memory configuration and controller-side search tools, see the [Protea setup guide](opendde_harness/memory_engine/protea/README.md).
 
 ### Install from PyPI
 
@@ -112,7 +117,9 @@ Local compute requires Linux x86-64 and Docker; CUDA also requires NVIDIA driver
 and NVIDIA Container Toolkit. See [onboarding](docs/onboarding.md) for setup and
 model preparation details.
 
-After setup, check your configuration, memory service, and compute readiness:
+This branch uses the `aurekaresearch/opendde-harness:v2` (`cu128-torch271-opendde-v2`) compute image, which integrates the pinned OpenDDE v2 RC codebase at `/opt/opendde` on the CUDA 12.8 / Python 3.12 runtime. Place the matching `opendde_v2.pt` checkpoint under `$OPENDDE_ROOT_DIR/checkpoint/` (default `~/.cache/opendde/checkpoint/`). Built-in folding uses one device per inference worker and rotates fold seeds deterministically per search cycle with disjoint held-out `post_refold` seeds by default (`fold.rotate_seeds: true`) to prevent single-seed reward hacking without reloading persistent GPU workers. For an unmanaged local worker outside Docker, set `STRUCTPRED_OPENDDE_CODE_DIR` to the OpenDDE v2 checkout and `STRUCTPRED_OPENDDE_PYTHON` if using a separate interpreter.
+
+After setup, check your configuration, memory runtime, and compute readiness:
 
 ```bash
 ddeharness doctor
@@ -164,13 +171,13 @@ structures captured in the client's tracing data. See the [dashboard guide](docs
 
 ## Development & License
 
-See the [repository rules](AGENTS.md) and [compute image build instructions](docker/README.md). Ordinary users consume a prebuilt image; Dockerfiles remain available for publishers and customization. Licensed under [Apache-2.0](LICENSE); see [third-party notices](LICENSES/README.md). TUI and memory foundations are adapted from Raven, and long-term memory uses the embedded Protea MV2 writer and search engine. Models may have separate terms. Computational results require experimental validation. Model calls and compute may incur costs.
+See the [repository rules](AGENTS.md) and [compute image build instructions](docker/README.md). Ordinary users consume a prebuilt image; Dockerfiles remain available for publishers and customization. Licensed under [Apache-2.0](LICENSE); see the [Protea third-party notices](opendde_harness/memory_engine/protea/THIRD_PARTY_NOTICES.md). TUI and memory foundations are adapted from Raven, and long-term memory uses the embedded Protea MV2 writer and search engine. Models may have separate terms. Computational results require experimental validation. Model calls and compute may incur costs.
 
 ## Citation and Acknowledgements
 
 If you use OpenDDE Harness in your work, please cite this software and the technical report linked above. When using OpenDDE for structure prediction, also cite the [OpenDDE technical report](https://arxiv.org/abs/2607.03787) and follow its citation and acknowledgement guidance. Cite the original methods for other models and tools used in your experiments, including SolubleMPNN and ESM2 when applicable.
 
-We acknowledge Raven, Protea, and the upstream projects listed in the [third-party notices](LICENSES/README.md). Their software and model licenses continue to apply.
+We acknowledge Raven, Protea, and the upstream projects listed in the [Protea third-party notices](opendde_harness/memory_engine/protea/THIRD_PARTY_NOTICES.md). Their software and model licenses continue to apply.
 
 ## Partnership and Collaboration
 

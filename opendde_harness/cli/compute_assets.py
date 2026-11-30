@@ -379,8 +379,12 @@ def clone_repository(url: str, revision: str, destination: Path) -> None:
 
 
 def prepare_sources(root: Path) -> None:
-    """Clone the pinned upstream checkouts under a Harness source checkout for development."""
-    from opendde_harness.cli.compute_code import EXTERNAL_MARKER, _files, _prepare_upstream
+    """Clone the pinned upstream checkouts under a Harness source checkout for development.
+
+    OpenDDE v2 code is bundled inside the compute image at ``/opt/opendde`` and does not
+    need a host checkout under ``external/opendde``.
+    """
+    from opendde_harness.cli.compute_code import EXTERNAL_MARKER
 
     root = root.expanduser().resolve()
     if not (root / "opendde_harness").is_dir() or not (root / "docker/versions.env").is_file():
@@ -392,22 +396,10 @@ def prepare_sources(root: Path) -> None:
     revisions = source_revisions(root / "docker/versions.env")
     environment = load_environment(root / "docker/environment.json")
     for name, repository, revision in (
-        ("opendde", "aurekaresearch/OpenDDE", revisions["OPENDDE_REV"]),
         ("ligandmpnn", "dauparas/LigandMPNN", revisions["LIGANDMPNN_REV"]),
         ("plip", "pharmai/plip", revisions["PLIP_REV"]),
         ("foldmason", "steineggerlab/foldmason", environment["foldmason_revision"]),
     ):
-        if name == "opendde":
-            destination = root / "external" / name
-            with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
-                staged = Path(temporary) / name
-                _prepare_upstream(name, revision, staged, None)
-                if destination.exists():
-                    if _files(destination) != _files(staged):
-                        raise ValueError(f"Existing OpenDDE sources differ from the bundled RC: {destination}")
-                else:
-                    staged.rename(destination)
-            continue
         clone_repository(f"https://github.com/{repository}.git", revision, root / "external" / name)
     _download.report(f"Mounted codebase ready: {root}")
 

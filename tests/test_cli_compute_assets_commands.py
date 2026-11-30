@@ -34,7 +34,7 @@ def test_sources_only_prepares_pinned_checkouts_without_models(tmp_path, monkeyp
     )
     compute_assets.prepare_sources(tmp_path)
     assert {path.name for _, _, path in calls} == {"ligandmpnn", "plip", "foldmason"}
-    assert (tmp_path / "external/opendde/runner/inference.py").is_file()
+    assert not (tmp_path / "external/opendde").exists()
     revisions = compute_assets.source_revisions(tmp_path / "docker/versions.env")
     for _, revision, path in calls:
         expected = (
@@ -220,7 +220,24 @@ def test_build_dry_run_needs_neither_source_assets_nor_weights(tmp_path):
         "example/runtime:first",
         "example/runtime:second",
     ]
+    assert f"OPENDDE_REV={load_environment()['opendde_revision']}" in command
     assert list(tmp_path.iterdir()) == []
+
+
+def test_build_dry_run_accepts_opendde_source_dir(tmp_path):
+    opendde_dir = tmp_path / "rc"
+    opendde_dir.mkdir()
+    env = {**os.environ, "OPENDDE_SOURCE_DIR": str(opendde_dir)}
+    result = subprocess.run(
+        ["bash", str(ROOT / "docker/build.sh"), "--dry-run"],
+        env=env,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    command = shlex.split(result.stdout)
+    assert f"opendde-src={opendde_dir}" in command
+    assert command[command.index("--tag") + 1] == "aurekaresearch/opendde-harness:v2"
 
 
 def test_model_preparation_preserves_populated_destination(tmp_path):

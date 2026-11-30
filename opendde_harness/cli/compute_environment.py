@@ -24,7 +24,7 @@ SUBPROCESS_TIMEOUT = 45
 #: records the reference the environment was sealed with and cannot be
 #: re-pointed without invalidating images that are already published. The
 #: registry the harness actually pulls from is decided here.
-COMPUTE_IMAGE = "aurekaresearch/opendde-harness:v1"
+COMPUTE_IMAGE = "aurekaresearch/opendde-harness:v2"
 
 
 def compute_image() -> str:
@@ -107,4 +107,11 @@ def check_runtime_environment(path: Path = Path("/opt/compute-environment.json")
         != required["foldmason_revision"]
     ):
         raise ValueError("FoldMason differs from the required tool environment")
+    expected_opendde = required.get("opendde_revision")
+    if expected_opendde:
+        opendde_dir = Path("/opt/opendde")
+        rev_file = opendde_dir / ".opendde-revision"
+        actual_opendde = rev_file.read_text().strip() if rev_file.is_file() else ""
+        if not (opendde_dir / "runner/inference.py").is_file() or actual_opendde != expected_opendde:
+            raise ValueError("Bundled OpenDDE v2 code differs from the required tool environment")
     return {"id": actual["id"], "sha256": environment_digest(actual)}

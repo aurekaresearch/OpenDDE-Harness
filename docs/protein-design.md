@@ -145,11 +145,11 @@ for image selection and paths.
 
 The client runs agents, task orchestration, memory and tracing. The on-demand
 compute service runs scientific tools and exits when idle. Local folding runs
-OpenDDE inside that service; API folding submits fold/refold upstream while
+OpenDDE v2 inside that service using the bundled `/opt/opendde` codebase; API folding submits fold/refold upstream while
 auxiliary tools remain in the Harness compute service. Both modes run the same
-prebuilt environment image, which carries no project code and no model weights:
-the prepared code snapshot and the SolubleMPNN/ESM2 650M weights are mounted
-read-only from the host.
+prebuilt environment image (`aurekaresearch/opendde-harness:v2`), which carries no Harness code and no model weights:
+the prepared Harness/LigandMPNN/PLIP code snapshot and the SolubleMPNN/ESM2 650M weights are mounted
+read-only from the host. By default, search cycles rotate fold seeds deterministically per cycle and hold out disjoint `post_refold` seeds (`fold.rotate_seeds: true`) to prevent single-seed reward hacking without reloading the persistent GPU worker; see [YAML configuration](protein-design-yaml.md#fold-fields).
 
 ### Start through onboarding
 

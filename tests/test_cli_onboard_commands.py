@@ -27,7 +27,6 @@ def settings(tmp_path):
     for name in (
         "opendde_harness/plugin/protein_design/servers/api.py",
         "external/__init__.py",
-        "external/opendde/runner/inference.py",
         "external/ligandmpnn/model_utils.py",
         "external/ligandmpnn/data_utils.py",
         "external/plip/plip/plipcmd.py",
@@ -88,9 +87,9 @@ def test_code_and_weights_use_readonly_mounts(settings):
     assert f"type=bind,source={settings.package_root},target=/workspace,readonly" in mounts
     assert f"type=bind,source={settings.weights_dir},target=/weights,readonly" in mounts
     assert env["STRUCTPRED_OPENDDE_CHECKPOINT_PATH"] == "/weights/checkpoint/opendde.pt"
-    assert env["STRUCTPRED_OPENDDE_CODE_DIR"] == "/workspace/external/opendde"
+    assert env["STRUCTPRED_OPENDDE_CODE_DIR"] == "/opt/opendde"
     assert env["OPENDDE_HARNESS_PROTEIN_SOLUBLE_MPNN_WEIGHTS_PATH"].startswith("/weights/")
-    assert all(path.startswith("/workspace") for path in env["PYTHONPATH"].split(":"))
+    assert env["PYTHONPATH"] == "/workspace:/opt/opendde:/workspace/external/plip"
     assert args[args.index("--publish") + 1] == "127.0.0.1:18089:8080"
 
 
@@ -123,7 +122,7 @@ def test_saved_settings_ignore_retired_container_name(settings):
 
 @pytest.mark.parametrize(
     "relative",
-    ["external/opendde/runner/inference.py", "external/ligandmpnn/model_utils.py", "external/plip/plip/plipcmd.py"],
+    ["external/ligandmpnn/model_utils.py", "external/plip/plip/plipcmd.py"],
 )
 def test_missing_source_is_rejected(settings, relative):
     (Path(settings.package_root) / relative).unlink()
@@ -384,12 +383,12 @@ def test_image_pull_reports_layer_bytes_on_a_progress_bar(monkeypatch):
     from opendde_harness.cli import onboard_compute as compute
 
     output = [
-        "v1: Pulling from aurekaresearch/opendde-harness\n",
+        "v2: Pulling from aurekaresearch/opendde-harness\n",
         "a1b2c3d4e5f6: Downloading [==>    ]  1.2GB/4.5GB\n",
         "0123456789ab: Downloading [=====> ]  500MB/1GB\n",
         "a1b2c3d4e5f6: Pull complete\n",
         "0123456789ab: Extracting [==>    ]  200MB/1GB\n",
-        "Status: Downloaded newer image for aurekaresearch/opendde-harness:v1\n",
+        "Status: Downloaded newer image for aurekaresearch/opendde-harness:v2\n",
     ]
     updates = []
 

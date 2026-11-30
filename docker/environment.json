@@ -1,13 +1,14 @@
 {
   "schema_version": 1,
-  "id": "cu128-torch271-r2",
-  "image": "farmertao/opendde-harness:env-cu128-torch271-r2",
+  "id": "cu128-torch271-opendde-v2",
+  "image": "aurekaresearch/opendde-harness:v2",
   "platform": "linux/amd64",
   "python": "3.12",
   "cuda": "12.8",
   "cuda_image": "docker.io/nvidia/cuda:12.8.1-base-ubuntu24.04@sha256:133c78a0575303be34164d0b90137a042172bdf60696af01a3c424ab402d86e2",
   "uv_image": "ghcr.io/astral-sh/uv:0.8.22@sha256:9874eb7afe5ca16c363fe80b294fe700e460df29a55532bbfea234a0f12eddb1",
   "foldmason_revision": "dd3c23500ce0893bc1b5f9b4a3e17c63796a5d0b",
+  "opendde_revision": "72f47520ad2c80b4b3698111ab482073ef26e74f",
   "packages": {
     "absl-py": "2.5.0",
     "annotated-doc": "0.0.5",

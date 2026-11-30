@@ -426,7 +426,6 @@ def validate_code_assets(settings: DockerSettings) -> None:
     for name in (
         "opendde_harness/plugin/protein_design/servers/api.py",
         "external/__init__.py",
-        "external/opendde/runner/inference.py",
         "external/ligandmpnn/model_utils.py",
         "external/ligandmpnn/data_utils.py",
         "external/plip/plip/plipcmd.py",
@@ -581,9 +580,9 @@ def create_arguments(
         "PROTEIN_DESIGN_OUTPUT_PATH": str(Path(settings.output_dir).expanduser().resolve())
         if settings.output_dir
         else f"{state}/protein_design",
-        "PYTHONPATH": "/workspace:/workspace/external/opendde:/workspace/external/plip",
+        "PYTHONPATH": "/workspace:/opt/opendde:/workspace/external/plip",
         "OPENDDE_HARNESS_PROJECT_ROOT": "/workspace",
-        "STRUCTPRED_OPENDDE_CODE_DIR": "/workspace/external/opendde",
+        "STRUCTPRED_OPENDDE_CODE_DIR": "/opt/opendde",
         "OPENDDE_HARNESS_PROTEIN_FOLD_EXECUTION_MODE": settings.mode,
         "OPENDDE_HARNESS_COMPUTE_DEVICE": "cpu" if settings.gpus == "none" else "cuda",
         "OPENDDE_HARNESS_COMPUTE_IDLE_SECONDS": str(settings.idle_seconds),
@@ -1016,7 +1015,14 @@ def inspect_compute(config: dict[str, Any], *, verify_hashes: bool = False, time
                 report["code"] = status["identity"]
                 if not status["prepared"]:
                     report["checks"][-1]["note"] = "prepared at first start from cached sources"
-        elif not Path(saved.get("package_root") or "", "external/opendde/runner/inference.py").is_file():
+        elif not all(
+            Path(saved.get("package_root") or "", relative).is_file()
+            for relative in (
+                "opendde_harness/plugin/protein_design/servers/api.py",
+                "external/ligandmpnn/model_utils.py",
+                "external/plip/plip/plipcmd.py",
+            )
+        ):
             report["checks"].append(
                 {
                     "name": "runtime_code",

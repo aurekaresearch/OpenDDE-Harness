@@ -30,7 +30,6 @@ logger = logging.getLogger(__name__)
 MANIFEST = "runtime-code.json"
 EXTERNAL_MARKER = '"""Pinned upstream tool sources prepared by ddeharness compute prepare."""\n'
 REPOSITORIES = {
-    "opendde": "aurekaresearch/OpenDDE",
     "ligandmpnn": "dauparas/LigandMPNN",
     "plip": "pharmai/plip",
 }
@@ -122,8 +121,6 @@ def managed_code_status(cache_root: Path | None = None) -> dict[str, Any]:
 
 
 def _source_cached(cache_root: Path, name: str, revision: str) -> bool:
-    if name == "opendde" and Path(__file__).with_name(f"opendde-{revision}.tar.gz").is_file():
-        return True
     archive = cache_root / "sources" / f"{name}-{revision}.tar.gz"
     if archive.is_file() and archive.stat().st_size > 0:
         return True
@@ -224,10 +221,6 @@ def _prepare_upstream(
     position: str = "",
     sources_dir: Path | None = None,
 ) -> None:
-    bundled = Path(__file__).with_name(f"opendde-{revision}.tar.gz")
-    if name == "opendde" and bundled.is_file():
-        _extract_archive(bundled, destination, f"OpenDDE {revision[:12]}", Console())
-        return
     if upstream_dir is not None:
         checkout = upstream_dir / name
         executable = shutil.which("git")
@@ -403,7 +396,6 @@ def prepare_runtime_code(
             except (tarfile.TarError, EOFError) as exc:
                 raise ValueError(f"Invalid or incomplete source archive: {name}") from exc
         required = (
-            "external/opendde/runner/inference.py",
             "external/ligandmpnn/model_utils.py",
             "external/ligandmpnn/data_utils.py",
             "external/plip/plip/plipcmd.py",

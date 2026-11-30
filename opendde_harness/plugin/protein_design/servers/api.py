@@ -403,7 +403,7 @@ def create_app(
     for key, value in model_environment(os.environ.get("OPENDDE_HARNESS_WEIGHTS_DIR", "/weights")).items():
         os.environ.setdefault(key, value)
     os.environ.setdefault("OPENDDE_HARNESS_PROJECT_ROOT", "/workspace")
-    os.environ.setdefault("STRUCTPRED_OPENDDE_CODE_DIR", "/workspace/external/opendde")
+    os.environ.setdefault("STRUCTPRED_OPENDDE_CODE_DIR", "/opt/opendde")
     os.environ.setdefault("PROTEIN_DESIGN_OUTPUT_PATH", "/output")
     environment = None
     code_version = None

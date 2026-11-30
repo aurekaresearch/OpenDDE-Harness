@@ -2,6 +2,3 @@
 !docker/
 !docker/doctor.py
 !docker/environment.json
-!opendde_harness/
-!opendde_harness/cli/
-!opendde_harness/cli/opendde-*.tar.gz
