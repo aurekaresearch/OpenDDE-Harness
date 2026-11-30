@@ -86,12 +86,14 @@ class FakeCompute:
         self.jobs: dict[str, dict[str, Any]] = {}
         self.population_updates: list[dict[str, Any]] = []
         self.fold_batches: list[list[dict[str, Any]]] = []
+        self.fold_requests: list[dict[str, Any]] = []
         self._counter = 0
 
     async def submit_fold(self, request: Any) -> JobSubmission:
         self._counter += 1
         job_id = f"job-{self._counter}"
         payload = request.model_dump()
+        self.fold_requests.append(payload)
         self.fold_batches.append(payload["candidates"])
         scored = []
         for index, item in enumerate(payload["candidates"]):
@@ -1062,3 +1064,106 @@ def test_reflection_advice_enforces_list_bounds():
         ReflectionAdvice.model_validate(
             {**base, "developability": {**section, "constraints": ["c1", "c2", "c3", "c4", "c5"]}}
         )
+
+
+def test_orchestrator_rotates_fold_seeds_across_cycles_and_holds_out_post_refold_seeds(monkeypatch):
+    from opendde_harness.plugin.protein_design.core import orchestrator as module
+
+    async def prepare(_compute, candidates, *_args):
+        for item in candidates:
+            item.metadata["post_mpnn_selected"] = True
+        return candidates
+
+    monkeypatch.setattr(module, "prepare_post_mpnn", prepare)
+
+    def run_once():
+        orch, compute, _ = make_orchestrator()
+        snapshot = asyncio.run(
+            orch.run(
+                "seed-rotation",
+                make_config(
+                    cycles=3,
+                    seed=77,
+                    fold_options={"seeds": [973520]},
+                    post_filter_enabled=True,
+                ),
+                stop_event=asyncio.Event(),
+                adjustments={},
+            )
+        )
+        return snapshot, [req["options"]["seeds"] for req in compute.fold_requests]
+
+    snap1, seeds1 = run_once()
+    snap2, seeds2 = run_once()
+
+    # Deterministic across identical runs: [initial, cycle0, cycle1, cycle2, post_refold].
+    assert seeds1 == seeds2
+    assert len(seeds1) == 5
+    assert seeds1[0] == [973520]
+    flat = [item[0] for item in seeds1]
+    assert len(set(flat)) == 5
+    assert snap1.final_selection["post_refold_seeds"] == seeds1[-1]
+
+
+def test_orchestrator_retry_reuses_cycle_seed_and_honors_fixed_and_explicit_post_refold_seeds(monkeypatch):
+    from opendde_harness.plugin.protein_design.core import orchestrator as module
+
+    async def prepare(_compute, candidates, *_args):
+        for item in candidates:
+            item.metadata["post_mpnn_selected"] = True
+        return candidates
+
+    monkeypatch.setattr(module, "prepare_post_mpnn", prepare)
+
+    # 1. Transient failure in cycle 0 retries with the exact same rotated seed.
+    orch, compute, phases = make_orchestrator()
+    original_submit = compute.submit_fold
+    failed_once = [False]
+
+    async def flaky_submit(request):
+        if len(compute.fold_requests) == 1 and not failed_once[0]:
+            failed_once[0] = True
+            compute.fold_requests.append(request.model_dump())
+            raise RuntimeError("transient fold error")
+        return await original_submit(request)
+
+    monkeypatch.setattr(compute, "submit_fold", flaky_submit)
+    asyncio.run(
+        orch.run(
+            "retry-seed",
+            make_config(
+                cycles=2,
+                cycle_retry_limit=1,
+                skip_failed_cycles=False,
+                fold_options={"seeds": [973520]},
+                post_filter_enabled=False,
+            ),
+            stop_event=asyncio.Event(),
+            adjustments={},
+        )
+    )
+    retry_seeds = [req["options"]["seeds"] for req in compute.fold_requests]
+    # [initial, cycle0_attempt0, cycle0_attempt1, cycle1]
+    assert len(retry_seeds) == 4
+    assert retry_seeds[0] == [973520]
+    assert retry_seeds[1] == retry_seeds[2]
+    assert retry_seeds[1] != [973520]
+    assert retry_seeds[3] != retry_seeds[1]
+
+    # 2. rotate_seeds=False keeps fixed search seeds while honoring explicit post_refold_seeds.
+    orch_fixed, compute_fixed, _ = make_orchestrator()
+    snap_fixed = asyncio.run(
+        orch_fixed.run(
+            "fixed-with-post-seeds",
+            make_config(
+                cycles=2,
+                fold_options={"seeds": [973520], "rotate_seeds": False, "post_refold_seeds": [777, 888]},
+                post_filter_enabled=True,
+            ),
+            stop_event=asyncio.Event(),
+            adjustments={},
+        )
+    )
+    fixed_seeds = [req["options"]["seeds"] for req in compute_fixed.fold_requests]
+    assert fixed_seeds == [[973520], [973520], [973520], [777, 888]]
+    assert snap_fixed.final_selection["post_refold_seeds"] == [777, 888]

@@ -46,6 +46,9 @@ def fold_summary(fold: Mapping[str, Any]) -> dict[str, Any]:
         "use_msa": fold.get("use_msa"),
         "enable_msa_search": fold.get("enable_msa_search"),
         "need_atom_confidence": fold.get("need_atom_confidence", True) if mode == "api" else None,
+        "seeds": fold.get("seeds"),
+        "rotate_seeds": bool(fold.get("rotate_seeds", True)),
+        "post_refold_seeds": fold.get("post_refold_seeds"),
     }
 
 

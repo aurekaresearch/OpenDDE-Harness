@@ -56,7 +56,13 @@ def _broadcast_job(job: dict[str, Any] | None) -> dict[str, Any] | None:
     return payload[0]
 
 
-def _run_job(runner: Any, configs: Any, job: dict[str, Any]) -> str | None:
+def _run_job(
+    runner: Any,
+    configs: Any,
+    job: dict[str, Any],
+    *,
+    default_seeds: list[int] | None = None,
+) -> str | None:
     try:
         configs.input_json_path = job["input_json_path"]
         configs.dump_dir = job["dump_dir"]
@@ -67,6 +73,15 @@ def _run_job(runner: Any, configs: Any, job: dict[str, Any]) -> str | None:
             sorted_by_ranking_score=configs.sorted_by_ranking_score,
         )
         jobs = inference.load_inference_jobs(configs.input_json_path)
+        # OpenDDE's InferenceRunner.run_jobs prioritizes configs.seeds over per-item
+        # modelSeeds; update configs.seeds per batch so rotating seeds never reloads weights.
+        if "seeds" in job:
+            requested = job["seeds"]
+            configs.seeds = [int(seed) for seed in requested] if requested else []
+        elif any(item.get("modelSeeds") for item in jobs):
+            configs.seeds = []
+        elif default_seeds is not None:
+            configs.seeds = list(default_seeds)
         runner.run_jobs(jobs[inference.DIST_WRAPPER.rank :: inference.DIST_WRAPPER.world_size])
         return None
     except Exception:
@@ -89,6 +104,7 @@ def main() -> None:
         dist.init_process_group(backend="gloo")
     runner = inference.InferenceRunner(configs)
     configs = runner.configs
+    default_seeds = list(configs.seeds) if getattr(configs, "seeds", None) else []
     rank = inference.DIST_WRAPPER.rank
     if rank == 0:
         _atomic_json(
@@ -118,7 +134,7 @@ def main() -> None:
                 close()
             break
 
-        error = _run_job(runner, configs, job)
+        error = _run_job(runner, configs, job, default_seeds=default_seeds)
         errors = [None] * inference.DIST_WRAPPER.world_size
         if inference.DIST_WRAPPER.world_size > 1:
             dist.all_gather_object(errors, error)

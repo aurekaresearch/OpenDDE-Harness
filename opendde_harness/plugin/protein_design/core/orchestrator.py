@@ -54,6 +54,7 @@ from opendde_harness.plugin.protein_design.core.tracing import (
     cycle_span_attributes,
     run_span_attributes,
 )
+from opendde_harness.plugin.protein_design.servers.backends.fold import derive_fold_seeds
 from opendde_harness.plugin.protein_design.servers.client import ProteinDesignComputeClient
 from opendde_harness.tracing import trace
 
@@ -151,6 +152,7 @@ class _RunState:
     search_history: list[dict[str, Any]] = field(default_factory=list)
     last_candidates: list[Candidate] = field(default_factory=list)
     survivors: list[Candidate] = field(default_factory=list)
+    cycle_fold_seeds: dict[int, list[int]] = field(default_factory=dict)
 
 
 class DesignOrchestrator:
@@ -350,11 +352,18 @@ class DesignOrchestrator:
         initial_payloads = [item for item in config.initial_candidates if is_materialized(item)]
         if initial_payloads:
             self._event("initial_fold")
+            initial_seeds = self._resolve_cycle_fold_seeds(
+                run_state,
+                config,
+                cycle=-1,
+                phase="initial",
+            )
             initial_scored = await self._fold_cycle(
                 task_id,
                 config,
                 initial_payloads,
                 stop_event=stop_event,
+                seeds=initial_seeds,
             )
             run_state.total_scored_candidates += sum(
                 self._is_scored_candidate(candidate) for candidate in initial_scored
@@ -528,10 +537,17 @@ class DesignOrchestrator:
             config.candidates_per_cycle = int(run_state.cycle_overrides["num_sequences"])
         if config.population_size != previous_capacity:
             run_state.survivors = population.update([]).survivors
+        cycle_fold_seeds = self._resolve_cycle_fold_seeds(
+            run_state,
+            config,
+            cycle=run_state.cycle,
+            phase="search",
+        )
         effective_parameters = {
             **cycle_parameters(config),
             "parent_fitness_temperature": parent_sampler.temperature(run_state.cycle),
             "schedule_index": stage_index(config, run_state.cycle),
+            "fold_seeds": cycle_fold_seeds,
         }
         self._event("cycle_config")
         self._flush_event(output_payload={"cycle": run_state.cycle, **effective_parameters})
@@ -622,6 +638,7 @@ class DesignOrchestrator:
                     config,
                     design.fold_candidates,
                     stop_event=stop_event,
+                    seeds=cycle_fold_seeds,
                 ),
                 name=f"protein-fold-{task_id}-{run_state.cycle}",
             )
@@ -982,6 +999,7 @@ class DesignOrchestrator:
         terminal = list(run_state.last_candidates)
         post_refold_error: str | None = None
         post_filter_error: str | None = None
+        post_refold_seeds: list[int] | None = None
         if config.post_filter_enabled:
             self._event("post_refold")
             try:
@@ -994,6 +1012,7 @@ class DesignOrchestrator:
                     ]
                     if not foldable:
                         raise ValueError("SolubleMPNN produced no eligible groups to refold")
+                    post_refold_seeds = self._resolve_post_refold_seeds(run_state, config)
                     submission = await self._compute.submit_fold(
                         FoldRequest(
                             task_id=task_id,
@@ -1001,6 +1020,7 @@ class DesignOrchestrator:
                             backend="opendde",
                             options={
                                 **config.fold_options,
+                                "seeds": post_refold_seeds,
                                 "target_chains": (config.target_chains or config.fold_options.get("target_chains", {})),
                                 "objective_key": config.objective_key,
                                 "post_refold": True,
@@ -1015,7 +1035,11 @@ class DesignOrchestrator:
                         stop_event=stop_event,
                     )
                     refolded = self._read_candidates(folded.result or {}, config)
-                    terminal = self._merge_post_refold_candidates(refolded, terminal)
+                    terminal = self._merge_post_refold_candidates(
+                        refolded,
+                        terminal,
+                        post_refold_seeds=post_refold_seeds,
+                    )
                     with trace.span("protein_design.cycle", kind="protein_design") as refold_span:
                         await self._publish_fold_result(
                             refold_span,
@@ -1113,6 +1137,8 @@ class DesignOrchestrator:
                 "candidate_source": "trajectory_mpnn" if config.post_filter_enabled else "terminal",
             }
         )
+        if post_refold_seeds is not None:
+            final_selection["post_refold_seeds"] = list(post_refold_seeds)
         if config.post_filter_enabled:
             final_selection["structure_artifacts"] = await self._persist_candidate_structures(
                 run_span,
@@ -1180,6 +1206,8 @@ class DesignOrchestrator:
     def _merge_post_refold_candidates(
         refolded: list[Candidate],
         source: list[Candidate],
+        *,
+        post_refold_seeds: list[int] | None = None,
     ) -> list[Candidate]:
         source_by_id = {candidate.candidate_id: candidate for candidate in source}
         refolded_by_id: dict[str, Candidate] = {}
@@ -1201,13 +1229,19 @@ class DesignOrchestrator:
                 )
             else:
                 fresh_success = candidate.metadata.get("success", candidate.objective is not None)
-                candidate.metadata = {
+                merged_metadata = {
                     **previous.metadata,
                     **candidate.metadata,
                     "success": fresh_success,
                     "post_refold_success": bool(fresh_success),
                     "pre_refold_structure_path": previous.structure_path,
                 }
+                if previous.metadata.get("fold_seeds") is not None:
+                    merged_metadata["search_fold_seeds"] = list(previous.metadata["fold_seeds"])
+                if post_refold_seeds is not None:
+                    merged_metadata["post_refold_seeds"] = list(post_refold_seeds)
+                    merged_metadata["fold_seeds"] = list(post_refold_seeds)
+                candidate.metadata = merged_metadata
             merged.append(candidate)
         return merged
 
@@ -1619,6 +1653,60 @@ class DesignOrchestrator:
         state.pending_phase = (name, time.perf_counter())
         self._emit_event(name, ProgressStatus.STARTED)
 
+    @staticmethod
+    def _resolve_cycle_fold_seeds(
+        run_state: _RunState,
+        config: WorkflowConfig,
+        *,
+        cycle: int,
+        phase: str,
+    ) -> list[int]:
+        """Select per-cycle fold seeds, keeping retries consistent and rotating across cycles."""
+        cached = run_state.cycle_fold_seeds.get(cycle)
+        if cached is not None:
+            return list(cached)
+        base_seeds = config.fold_options.get("seeds")
+        rotate = bool(config.fold_options.get("rotate_seeds", True))
+        used = {seed for seeds in run_state.cycle_fold_seeds.values() for seed in seeds}
+        resolved = derive_fold_seeds(
+            base_seeds,
+            task_seed=config.seed,
+            cycle=cycle,
+            phase=phase,
+            rotate=rotate,
+            avoid=used,
+        )
+        run_state.cycle_fold_seeds[cycle] = list(resolved)
+        return list(resolved)
+
+    @staticmethod
+    def _resolve_post_refold_seeds(
+        run_state: _RunState,
+        config: WorkflowConfig,
+    ) -> list[int]:
+        """Select held-out terminal post-refold seeds disjoint from all search-cycle seeds."""
+        used = {seed for seeds in run_state.cycle_fold_seeds.values() for seed in seeds}
+        explicit = config.fold_options.get("post_refold_seeds")
+        if explicit is not None:
+            return derive_fold_seeds(
+                explicit,
+                task_seed=config.seed,
+                cycle=None,
+                phase="post_refold",
+                rotate=False,
+                avoid=used,
+            )
+        base_seeds = config.fold_options.get("seeds")
+        rotate = bool(config.fold_options.get("rotate_seeds", True))
+        return derive_fold_seeds(
+            base_seeds,
+            task_seed=config.seed,
+            cycle=None,
+            phase="post_refold",
+            rotate=rotate,
+            avoid=used,
+        )
+
     async def _fold_cycle(
         self,
         task_id: str,
@@ -1626,17 +1714,21 @@ class DesignOrchestrator:
         candidates: list[dict[str, Any]],
         *,
         stop_event: asyncio.Event | None = None,
+        seeds: list[int] | None = None,
     ) -> list[Candidate]:
+        fold_options = {
+            **config.fold_options,
+            "target_chains": (config.target_chains or config.fold_options.get("target_chains", {})),
+            "objective_key": config.objective_key,
+        }
+        if seeds is not None:
+            fold_options["seeds"] = list(seeds)
         submission = await self._compute.submit_fold(
             FoldRequest(
                 task_id=task_id,
                 candidates=candidates,
                 backend="opendde",
-                options={
-                    **config.fold_options,
-                    "target_chains": (config.target_chains or config.fold_options.get("target_chains", {})),
-                    "objective_key": config.objective_key,
-                },
+                options=fold_options,
                 placement=config.placement,
             )
         )
@@ -1645,11 +1737,15 @@ class DesignOrchestrator:
             poll_interval=self._fold_poll_interval,
             stop_event=stop_event,
         )
-        return self._require_scored_fold_batch(
+        scored = self._require_scored_fold_batch(
             self._read_candidates(folded.result or {}, config),
             expected_count=len(candidates),
             backend="opendde",
         )
+        if seeds is not None:
+            for candidate in scored:
+                candidate.metadata.setdefault("fold_seeds", list(seeds))
+        return scored
 
     def _flush_event(
         self,

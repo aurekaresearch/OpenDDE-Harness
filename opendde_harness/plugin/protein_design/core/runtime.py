@@ -109,7 +109,9 @@ class WorkflowConfigLoader:
             "need_atom_confidence",
             "persistent_worker",
             "persistent_worker_timeout_seconds",
+            "post_refold_seeds",
             "recycling_cycles",
+            "rotate_seeds",
             "seeds",
             "subprocess_timeout_seconds",
             "target_msa",
@@ -630,7 +632,20 @@ class WorkflowConfigLoader:
                     "fold.execution_mode: api accepts raw chains and performs MSA remotely; "
                     "local pairedMsaPath/unpairedMsaPath values cannot be uploaded"
                 )
+        from opendde_harness.plugin.protein_design.servers.backends.fold import validate_fold_seeds_spec
+
         fold_options = {key: value for key, value in fold.items() if key != "model"}
+        rotate_seeds = fold_options.get("rotate_seeds", True)
+        if not isinstance(rotate_seeds, bool):
+            raise ValueError("fold.rotate_seeds must be a boolean")
+        fold_options["rotate_seeds"] = rotate_seeds
+        if fold_options.get("seeds") is not None:
+            fold_options["seeds"] = validate_fold_seeds_spec(fold_options["seeds"], field_name="fold.seeds")
+        if fold_options.get("post_refold_seeds") is not None:
+            fold_options["post_refold_seeds"] = validate_fold_seeds_spec(
+                fold_options["post_refold_seeds"],
+                field_name="fold.post_refold_seeds",
+            )
         loss_weights = normalize_loss_weights(design.get("loss_weights"))
         target_hotspots = {
             str(chain_id): list(value.get("hotspots", []))

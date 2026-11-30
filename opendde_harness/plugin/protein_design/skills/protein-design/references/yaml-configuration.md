@@ -262,7 +262,9 @@ Mini binder router keys are `minibinder-full-redesign`, `minibinder-point-mutati
 | `fold.checkpoint_path` | Mini binder mode requires an explicit general protein checkpoint readable on the compute host and local/docker execution; antibody-specific weights and API mode are not supported for mini binders. |
 | `fold.gpus` | GPU IDs visible to the backend, usually a comma-separated string. |
 | `fold.enable_batch_inference` | Allow backend batch folding. |
-| `fold.seeds` | Structure-prediction seeds. |
+| `fold.seeds` | Base structure-prediction seeds (integers or `"random"`). Anchors deterministic per-cycle rotation when `fold.rotate_seeds` is `true`. |
+| `fold.rotate_seeds` | Default `true`. Rotates fold seeds deterministically across search cycles and holds out disjoint seed(s) for terminal `post_refold` without reloading persistent GPU workers; set `false` for fixed-seed runs. |
+| `fold.post_refold_seeds` | Optional explicit seed list for terminal `post_refold` validation; when omitted and `rotate_seeds` is `true`, disjoint held-out seeds are derived automatically. |
 | `fold.use_msa` | Local mode uses supplied MSA features. API mode requires this to be true because the remote service owns MSA/template preparation. |
 | `fold.enable_msa_search` | Backend-side fallback search during Fold. Keep `false` for reviewed configurations; use `protein_design_search_target_msa` before launch so paths and provenance are explicit. |
 | `fold.execution_mode` | `local` (default), `docker`, or `api`. API mode submits an asynchronous remote OpenDDE job and downloads its result archive. |

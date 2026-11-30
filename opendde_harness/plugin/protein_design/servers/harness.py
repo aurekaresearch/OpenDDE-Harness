@@ -538,6 +538,7 @@ class PythonProteinDesignHarness:
             FoldConfig,
             StructurePredictor,
             normalize_execution_mode,
+            resolve_fold_seeds,
         )
 
         options = dict(payload.get("options") or {})
@@ -562,6 +563,7 @@ class PythonProteinDesignHarness:
         options.setdefault("output_dir", str(task_output))
         allowed = {item.name for item in fields(FoldConfig)}
         config_values = {key: value for key, value in options.items() if key in allowed}
+        resolved_seeds = resolve_fold_seeds(config_values.get("seeds"))
         objective_key = str(options.get("objective_key", "iptm")).lower()
         if (
             options["execution_mode"] == "api"
@@ -569,11 +571,12 @@ class PythonProteinDesignHarness:
             and options.get("need_atom_confidence") is False
         ):
             raise ValueError("API loss optimization requires need_atom_confidence: true")
-        # Output paths identify jobs, not model configurations.  Keeping them in
-        # the cache key loaded one resident model per task and retained every old
-        # model on GPU.  A compute service owns one compatible resident predictor;
-        # a changed scientific/backend config replaces it explicitly.
-        cache_values = {key: value for key, value in config_values.items() if key != "output_dir"}
+        # Output paths identify jobs and seeds vary per cycle/refold, not model
+        # weights.  Keeping either in the cache key evicted and reloaded the
+        # resident GPU worker between batches.  A compute service owns one
+        # compatible resident predictor; a changed scientific/backend config
+        # replaces it explicitly.
+        cache_values = {key: value for key, value in config_values.items() if key not in {"output_dir", "seeds"}}
         cache_key = json.dumps(cache_values, sort_keys=True, default=str)
         devices = _fold_devices(config_values.get("gpus"))
         with self._cache_lock:
@@ -586,7 +589,7 @@ class PythonProteinDesignHarness:
                     self._predictor_devices.pop(key, None)
                     if callable(close):
                         close()
-                predictor = StructurePredictor(FoldConfig(**config_values))
+                predictor = StructurePredictor(FoldConfig(**{**config_values, "seeds": resolved_seeds}))
                 self._predictors[cache_key] = predictor
                 self._predictor_devices[cache_key] = devices
         raw_candidates = payload.get("candidates") or []
@@ -608,10 +611,10 @@ class PythonProteinDesignHarness:
             if config_values.get("persistent_worker", FoldConfig.persistent_worker)
             else "subprocess_timeout_seconds"
         )
+        predict_kwargs: dict[str, Any] = {"output_dir": fold_output, "seeds": resolved_seeds}
         if options.get("post_refold") and options["execution_mode"] != "api" and timeout_option not in options:
-            results = predictor.predict_batch(sequences, output_dir=fold_output, progress_based_wait=True)
-        else:
-            results = predictor.predict_batch(sequences, output_dir=fold_output)
+            predict_kwargs["progress_based_wait"] = True
+        results = predictor.predict_batch(sequences, **predict_kwargs)
         if len(results) != len(raw_candidates):
             raise RuntimeError(f"OpenDDE returned {len(results)} results for {len(raw_candidates)} candidates")
         candidates = []
@@ -620,6 +623,7 @@ class PythonProteinDesignHarness:
             result_data = self._jsonable(result.to_dict())
             source_metadata = dict(source.get("metadata") or {})
             source_metadata["design_type"] = options.get("design_type", "antibody")
+            source_metadata["fold_seeds"] = list(resolved_seeds)
             for key in ("parent_id", "skill_id", "status"):
                 if source.get(key) is not None:
                     source_metadata.setdefault(key, source[key])

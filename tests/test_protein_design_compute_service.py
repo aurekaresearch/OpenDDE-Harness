@@ -537,3 +537,34 @@ def test_an_unreachable_service_reports_no_gpu_inventory() -> None:
     assert summary["available"] is False
     assert summary["devices"] == []
     assert "did not answer" in summary["reason"]
+
+
+async def test_parallel_fold_resolves_random_seeds_once_across_all_gpu_shards(monkeypatch) -> None:
+    from opendde_harness.plugin.protein_design.servers.backends import fold as fold_module
+
+    draws = iter([424242, 999999])
+    monkeypatch.setattr(fold_module.random, "randint", lambda _a, _b: next(draws))
+
+    class Harness:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def invoke(self, _operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+            self.calls.append(payload)
+            return {
+                "candidates": [
+                    {"candidate_id": item["candidate_id"], "metadata": {"success": True}}
+                    for item in payload["candidates"]
+                ]
+            }
+
+    harness = Harness()
+    store = api_module.JobStore(harness, leases=GpuLeaseTable([0, 1]))
+    payload = {
+        "candidates": [{"candidate_id": "a"}, {"candidate_id": "b"}],
+        "options": {"seeds": ["random"]},
+    }
+    store.submit("fold", payload, count=2, devices=[0, 1])
+    await store.drain()
+    assert len(harness.calls) == 2
+    assert [call["options"]["seeds"] for call in harness.calls] == [[424242], [424242]]

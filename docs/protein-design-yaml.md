@@ -354,7 +354,9 @@ and local A3M paths. Local GPU/image settings do not allocate remote API GPUs.
 | `api_timeout_seconds` | 7200 | Remote job wait budget, including queue/warm-up. The client compute-job wait has a separate timeout. |
 | `api_request_timeout_seconds` | 60 | Per-request HTTP timeout for submit/status/download operations. |
 | `api_stalled_poll_limit` | 3 | Consecutive possibly-stalled polls before aborting. |
-| `seeds` | `[42]` | Structure-prediction model seeds; independent from root `seed`. |
+| `seeds` | `[42]` | Base structure-prediction model seeds (non-negative integers or `"random"`); independent from root `seed`. Used directly for initial scoring and as the anchor for per-cycle seed rotation when `rotate_seeds` is `true`. |
+| `rotate_seeds` | `true` | Deterministically derive a fresh, non-overlapping fold seed set per search cycle and a disjoint held-out seed set for terminal `post_refold` to prevent single-seed reward hacking without reloading the persistent GPU worker. All candidates within one cycle share the same seed(s), and retries of the same cycle reuse its seed(s). Set `false` for fixed-seed ablations. |
+| `post_refold_seeds` | Unset (auto-derived) | Optional explicit seed list (integers or `"random"`) for terminal `post_refold` validation, independent of search-cycle `seeds`. When omitted and `rotate_seeds` is `true`, held-out seeds disjoint from initial and search seeds are derived automatically. |
 | `diffusion_samples` | 1 | Samples per prediction seed. API parameter `n_samples`. |
 | `diffusion_steps` | 200 | Diffusion steps. API parameter `n_step`. |
 | `need_atom_confidence` | `true` | Request atom/tensor confidence used for loss scoring. Required for API loss optimization. |
