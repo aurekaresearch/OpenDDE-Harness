@@ -110,7 +110,6 @@ path = "hatch_build.py"
 [tool.hatch.build]
 include = [
     "opendde_harness/**/*.py",
-    "opendde_harness/cli/opendde-*.tar.gz",
     "opendde_harness/plugin/**/opendde-harness-plugin.toml",
     "opendde_harness/templates/**/*.md",
     "opendde_harness/memory_engine/skills/**/*.md",
@@ -127,7 +126,6 @@ include = [
 [tool.hatch.build.targets.sdist]
 exclude = ["**/target/**", "**/__pycache__/**", "**/*.pyc"]
 include = [
-    "native/",
     "docs/examples/*.yaml",
     "docker/versions.env",
     "docker/environment.json",
@@ -168,9 +166,9 @@ constraint-dependencies = [
 
 [tool.uv.sources]
 protea-mv2 = [
-    { path = "native/wheels/protea_mv2-2.0.160+protea.3-cp312-abi3-linux_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
-    { path = "native/wheels/protea_mv2-2.0.160+protea.3-cp312-abi3-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin' and platform_machine == 'arm64'" },
-    { path = "native/protea-mv2", marker = "(sys_platform != 'linux' or platform_machine != 'x86_64') and (sys_platform != 'darwin' or platform_machine != 'arm64')" },
+    { url = "https://github.com/FarmerTao/protea/releases/download/protea-mv2-v2.0.160-protea.3/protea_mv2-2.0.160%2Bprotea.3-cp312-abi3-linux_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+    { url = "https://github.com/FarmerTao/protea/releases/download/protea-mv2-v2.0.160-protea.3/protea_mv2-2.0.160%2Bprotea.3-cp312-abi3-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin' and platform_machine == 'arm64'" },
+    { git = "https://github.com/FarmerTao/protea.git", tag = "protea-mv2-v2.0.160-protea.3", subdirectory = "src/protea/storage/mv2", marker = "(sys_platform != 'linux' or platform_machine != 'x86_64') and (sys_platform != 'darwin' or platform_machine != 'arm64')" },
 ]
 
 [tool.ruff]
