@@ -726,7 +726,11 @@ class ProteinDesignPhases:
         analysis: AnalyzeAgentOutput,
     ) -> PostFilterAgentOutput:
         candidates = shortlist_candidates(
-            candidates, top_k=config.post_filter_top_k, minimize=config.minimize, design_type=config.design_type
+            candidates,
+            top_k=config.post_filter_top_k,
+            minimize=config.minimize,
+            design_type=config.design_type,
+            shortlist_limit=getattr(config, "post_filter_shortlist_size", None),
         )
         top_k = min(config.post_filter_top_k, len(candidates))
         recurring_offenders = recurring_offender_ids(config.metadata.get("recurring_offenders"))

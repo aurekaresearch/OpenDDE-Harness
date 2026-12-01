@@ -7,6 +7,7 @@ sequence fallback, or custom complete-link algorithm is used.
 import hashlib
 import json
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -15,6 +16,21 @@ from pathlib import Path
 from ..retrieval.structure_io import read_protein_structure
 from ..storage.mv2 import digest
 from ..storage.serialization import canonical
+
+# Content-addressed blobs are immutable, so verified chain inventories can be cached per sha256.
+_CHAIN_ID_CACHE: dict[str, frozenset[str]] = {}
+
+
+def _foldseek_threads() -> int:
+    raw = os.environ.get("PROTEA_FOLDSEEK_THREADS")
+    if raw is not None:
+        try:
+            value = int(raw)
+            if 1 <= value <= 64:
+                return value
+        except ValueError:
+            pass
+    return min(8, max(2, os.cpu_count() or 2))
 
 
 def parse_clusters(text, inputs):
@@ -125,19 +141,24 @@ def _cluster_run(memory, rows, executable, version, interface_min, timeout, run,
         if not asset:
             raise ValueError("Structure must have verified archived bytes")
         source = memory._materialize(row, path)
-        available = set(read_protein_structure(source).chain_id.tolist())
+        sha = asset["sha256"]
+        available = _CHAIN_ID_CACHE.get(sha)
+        if available is None:
+            available = frozenset(read_protein_structure(source).chain_id.tolist())
+            _CHAIN_ID_CACHE[sha] = available
         if available != set(roles):
             raise ValueError("Full complex chain inventory differs from explicit binder/target roles")
-        key = "s" + digest(dict(sha256=asset["sha256"], roles=roles))
+        key = "s" + digest(dict(sha256=sha, roles=roles))
         if key not in inputs:
             dest = folder / (key + asset["suffix"])
             shutil.copyfile(source, dest)
-            inputs[key] = dict(sha256=asset["sha256"], chain_roles=roles, member_ids=[], filename=dest.name)
+            inputs[key] = dict(sha256=sha, chain_roles=roles, member_ids=[], filename=dest.name)
         inputs[key]["member_ids"].append(row["id"])
     if not inputs:
         raise ValueError("No archived complexes available for interface clustering")
     # Use native set-cover and native interface extraction. Pin relevant defaults
     # instead of allowing a binary upgrade to silently alter membership criteria.
+    threads = _foldseek_threads()
     parameters = {
         "interface_lddt_threshold": interface_min,
         "multimer_tm_threshold": 0.4,
@@ -147,7 +168,7 @@ def _cluster_run(memory, rows, executable, version, interface_min, timeout, run,
         "cluster_mode": 0,
         "distance_threshold": 10.0,
         "min_interface_residues_perchain": 4,
-        "threads": 2,
+        "threads": threads,
     }
     command = [
         executable,
@@ -172,7 +193,7 @@ def _cluster_run(memory, rows, executable, version, interface_min, timeout, run,
         "--min-interface-residues-perchain",
         "4",
         "--threads",
-        "2",
+        str(threads),
     ]
     receipt = dict(
         method="foldseek-easy-interfacecluster-v1",

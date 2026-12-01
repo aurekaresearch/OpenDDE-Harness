@@ -157,14 +157,32 @@ def test_shortlist_keeps_metric_leaders_and_diverse_sequences_independent_of_inp
     assert ids == [item.candidate_id for item in second]
 
 
-def test_shortlist_respects_objective_direction_and_never_returns_less_than_requested():
+def test_shortlist_respects_objective_direction_and_leaves_rejection_headroom():
     from opendde_harness.plugin.protein_design.core.post_filter import shortlist_candidates
 
     candidates = [candidate(i) for i in range(287)]
     result = shortlist_candidates(candidates, top_k=100, minimize=False)
-    assert len(result) == 100
+    assert len(result) == 180
     assert result[0].candidate_id == "c286"
+    assert len(shortlist_candidates(candidates, top_k=100, minimize=False, shortlist_limit=120)) == 120
     assert len(shortlist_candidates(candidates[:2], top_k=20, minimize=False)) == 2
+
+
+def test_shortlist_prevents_collapsed_interfaces_from_crowding_leaders():
+    from opendde_harness.plugin.protein_design.core.post_filter import shortlist_candidates
+
+    good = [candidate(i) for i in range(100)]
+    for i, item in enumerate(good):
+        item.objective = 1.0 - i * 0.001
+        item.sequence = f"ACDE{chr(65 + (i % 20))}{chr(65 + ((i // 20) % 20))}GHIK"
+        item.metrics = {"iptm": 0.8 + i * 0.001, "ipsae": 0.7 + i * 0.001, "cdr_contact_fraction": 0.65}
+    collapsed = candidate(999)
+    collapsed.objective = 2.5
+    collapsed.candidate_id = "c0000_collapsed"
+    collapsed.sequence = "WWWWWWWWWW"
+    collapsed.metrics = {"iptm": 0.19, "ipsae": 0.0, "cdr_contact_fraction": 0.99, "framework_contact_fraction": 0.0}
+    result = shortlist_candidates([collapsed, *good], top_k=20, minimize=True)
+    assert collapsed.candidate_id not in {item.candidate_id for item in result}
 
 
 @pytest.mark.parametrize("field", ["strengths", "risks"])

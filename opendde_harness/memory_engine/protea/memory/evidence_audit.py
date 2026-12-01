@@ -171,7 +171,7 @@ def audit_facts(skills, reason, facts, agent, *, statement_rows=None):
             ]
         ),
         lambda value: validate_reviews(value, rows, facts),
-        attempts=1,
+        attempts=2,
     )
     result["reviews"] = review["reviews"]
     result["passed"] = all(r["verdict"] != "reject" for r in review["reviews"])

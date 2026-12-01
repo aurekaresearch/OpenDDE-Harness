@@ -133,7 +133,17 @@ class WorkflowConfigLoader:
             "unpairedMsaPath",
         }
     )
-    _POST_FILTER_FIELDS = frozenset({"enabled", "top_k"})
+    _POST_FILTER_FIELDS = frozenset(
+        {
+            "enabled",
+            "top_k",
+            "pool_multiplier",
+            "mpnn_survivors_per_parent",
+            "include_parents",
+            "mpnn_temperature",
+            "shortlist_size",
+        }
+    )
     _ANTIBODY_CHAIN_TYPE_ALIASES = {
         "VHH": "VHH",
         "VH": "VH",
@@ -292,6 +302,15 @@ class WorkflowConfigLoader:
             mutation_count_instruction=f"Use {design.get('num_mutations', 'the configured number of')} {'binder' if design_type == 'minibinder' else 'CDR'} mutations.",
             post_filter_enabled=bool(post.get("enabled", False)),
             post_filter_top_k=int(post.get("top_k", 20)),
+            post_refold_pool_multiplier=int(post.get("pool_multiplier", 2)),
+            post_refold_mpnn_survivors_per_parent=int(post.get("mpnn_survivors_per_parent", 4)),
+            post_refold_include_parents=bool(post.get("include_parents", False)),
+            post_refold_mpnn_temperature=(
+                float(post["mpnn_temperature"]) if post.get("mpnn_temperature") is not None else None
+            ),
+            post_filter_shortlist_size=(
+                int(post["shortlist_size"]) if post.get("shortlist_size") is not None else None
+            ),
         )
 
     @staticmethod

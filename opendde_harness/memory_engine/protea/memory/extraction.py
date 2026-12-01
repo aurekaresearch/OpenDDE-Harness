@@ -427,19 +427,27 @@ class MemoryWriter:
                     if compatible(case.model_dump(mode="json"), s.model_dump(mode="json"))
                 }
                 support = dict(new_cases)
+                prompt_case_ids: list[str] = list(new_cases.keys())
+                seen_prompt_ids = set(prompt_case_ids)
                 for skill in relevant.values():
-                    for source in skill.source_case_ids:
+                    # Load at most the 12 most recent historical supporting cases per skill to keep
+                    # prompt context and MV2 lookups O(1) across long trajectories.
+                    for source in skill.source_case_ids[-12:]:
                         if source not in support:
                             row = await self.access(NativeArchive.get, memory_id=source, owner="agent")
                             if row is None or row["memory_type"] != "agent_case":
                                 raise ValueError("Skill has missing source case")
                             support[source] = AgentCase.model_validate(row["data"])
+                        if source not in seen_prompt_ids:
+                            seen_prompt_ids.add(source)
+                            prompt_case_ids.append(source)
+                prompt_support = [support[i] for i in prompt_case_ids]
                 try:
                     extraction = await _protein_stage(
                         AgentSkillExtractor(llm=llm).aextract_with_reason(
                             case,
                             existing_relevant_skills=list(relevant.values()),
-                            supporting_cases=list(support.values()),
+                            supporting_cases=prompt_support,
                         ),
                         protein=protein,
                         stage="skill",
@@ -471,7 +479,34 @@ class MemoryWriter:
                         continue
                     # Upstream owns add/update/retire and confidence. Host binds the
                     # applicability cohort, without calling confidence scientific proof.
-                    bound = applicability([support[i] for i in skill.source_case_ids])
+                    prior_skill = relevant.get(skill.id)
+                    prior_app = prior_skill.applicability if prior_skill is not None else None
+                    if (
+                        isinstance(prior_app, dict)
+                        and prior_app.get("domain") == "protein_design"
+                        and set(prior_app.get("source_case_ids") or ()) <= set(skill.source_case_ids)
+                    ):
+                        from .protein_case import protein_scope
+
+                        added_ids = [i for i in skill.source_case_ids if i not in set(prior_app["source_case_ids"])]
+                        for missing_id in added_ids:
+                            if missing_id not in support:
+                                row = await self.access(NativeArchive.get, memory_id=missing_id, owner="agent")
+                                if row is None or row["memory_type"] != "agent_case":
+                                    raise ValueError("Skill has missing source case")
+                                support[missing_id] = AgentCase.model_validate(row["data"])
+                        parts = [prior_app]
+                        if added_ids:
+                            parts.append(applicability([support[i] for i in added_ids]))
+                        bound = protein_scope(parts)
+                    else:
+                        for missing_id in skill.source_case_ids:
+                            if missing_id not in support:
+                                row = await self.access(NativeArchive.get, memory_id=missing_id, owner="agent")
+                                if row is None or row["memory_type"] != "agent_case":
+                                    raise ValueError("Skill has missing source case")
+                                support[missing_id] = AgentCase.model_validate(row["data"])
+                        bound = applicability([support[i] for i in skill.source_case_ids])
                     # Updating a legacy skill must not copy its old review onto new prose.
                     data = skill.model_dump(mode="json", exclude={"evidence_review", "skill_origin"})
                     data.update(cluster_id="scope-" + digest(bound)[:20], applicability=bound)

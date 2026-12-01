@@ -9,14 +9,19 @@ from opendde_harness.plugin.protein_design.core.contracts import Candidate
 
 
 def shortlist_candidates(
-    candidates: list[Candidate], *, top_k: int, minimize: bool, design_type: str = "antibody"
+    candidates: list[Candidate],
+    *,
+    top_k: int,
+    minimize: bool,
+    design_type: str = "antibody",
+    shortlist_limit: int | None = None,
 ) -> list[Candidate]:
     """Round-robin metric leaders, preferring distinct sequences before filling.
 
     No weighted score is computed. Missing measurements do not become zero.
-    The ID-ordered queue also gives candidates with sparse evidence a route in.
-    At most max(80, top_k) records enter the model context; final order is the
-    agent's decision, not the order of this shortlist.
+    A sparse-evidence queue preserves candidates that lack finite primary metrics.
+    Default limit leaves headroom above top_k (at least max(80, min(2 * top_k, top_k + 80)))
+    so the agent can reject weak interfaces rather than ranking an already-saturated list.
     """
     if not candidates:
         raise ValueError("PostFilter requires at least one candidate")
@@ -25,51 +30,80 @@ def shortlist_candidates(
     if top_k < 1:
         raise ValueError("PostFilter top_k must be positive")
     ordered = sorted(candidates, key=lambda item: item.candidate_id)
-    limit = max(80, top_k)
+    default_limit = max(80, min(top_k * 2, top_k + 80))
+    limit = max(top_k, shortlist_limit) if shortlist_limit is not None else default_limit
     if len(ordered) <= limit:
         return ordered
 
-    metrics = [
+    primary_metrics = [
         ("iptm", False),
         ("ipsae", False),
         ("plddt", False),
         ("ptm", False),
         ("binder_rmsd", True),
         ("loglikelihood", False),
+        ("objective", minimize),
     ]
+    secondary_metrics: list[tuple[str, bool]] = []
     if design_type != "minibinder":
-        metrics.extend([("cdr_contact_fraction", False), ("framework_contact_fraction", True)])
-    metrics.append(("objective", minimize))
-    queues = []
-    for name, lower in metrics:
-        values = [(item, item.objective if name == "objective" else item.metrics.get(name)) for item in ordered]
-        finite = [
-            (item, float(value))
-            for item, value in values
-            if value is not None and not isinstance(value, bool) and math.isfinite(value)
-        ]
-        queues.append(
-            [
-                item
-                for item, _ in sorted(finite, key=lambda pair: (pair[1] if lower else -pair[1], pair[0].candidate_id))
-            ]
-        )
-    queues.append(ordered)
+        secondary_metrics.extend([("cdr_contact_fraction", False), ("framework_contact_fraction", True)])
+
+    def _finite_metric(item: Candidate, name: str) -> float | None:
+        value = item.objective if name == "objective" else item.metrics.get(name)
+        if value is not None and not isinstance(value, bool) and math.isfinite(float(value)):
+            return float(value)
+        return None
+
+    def _is_collapsed(item: Candidate) -> bool:
+        iptm = _finite_metric(item, "iptm")
+        ipsae = _finite_metric(item, "ipsae")
+        return (iptm is not None and iptm < 0.5) or (ipsae is not None and ipsae < 0.2)
+
+    pool_tiers = (
+        [item for item in ordered if not _is_collapsed(item)],
+        [item for item in ordered if _is_collapsed(item)],
+    )
     selected: list[Candidate] = []
     seen: set[str] = set()
-    for prefer_diversity in (True, False):
-        pending = [deque(queue) for queue in queues]
-        while any(pending) and len(selected) < limit:
-            for queue in pending:
-                while queue:
-                    item = queue.popleft()
-                    if item.candidate_id in seen:
-                        continue
-                    if prefer_diversity and any(_similar_sequence(item.sequence, other.sequence) for other in selected):
-                        continue
-                    selected.append(item)
-                    seen.add(item.candidate_id)
-                    break
+    for tier in pool_tiers:
+        if not tier or len(selected) >= limit:
+            continue
+        queues = []
+        for name, lower in primary_metrics + secondary_metrics:
+            finite = [(item, val) for item in tier if (val := _finite_metric(item, name)) is not None]
+            queues.append(
+                [
+                    item
+                    for item, _ in sorted(
+                        finite, key=lambda pair: (pair[1] if lower else -pair[1], pair[0].candidate_id)
+                    )
+                ]
+            )
+        sparse = [item for item in tier if all(_finite_metric(item, name) is None for name, _ in primary_metrics)]
+        if sparse:
+            queues.append(sparse)
+        for prefer_diversity in (True, False):
+            pending = [deque(queue) for queue in queues]
+            while any(pending) and len(selected) < limit:
+                for queue in pending:
+                    while queue:
+                        item = queue.popleft()
+                        if item.candidate_id in seen:
+                            continue
+                        if prefer_diversity and any(
+                            _similar_sequence(item.sequence, other.sequence) for other in selected
+                        ):
+                            continue
+                        selected.append(item)
+                        seen.add(item.candidate_id)
+                        break
+                    if len(selected) == limit:
+                        break
+    if len(selected) < limit:
+        for item in ordered:
+            if item.candidate_id not in seen:
+                selected.append(item)
+                seen.add(item.candidate_id)
                 if len(selected) == limit:
                     break
     return selected

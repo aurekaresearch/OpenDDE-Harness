@@ -300,6 +300,39 @@ def test_terminal_refold_pool_marks_children_unrefolded() -> None:
     assert pool[0]["metadata"]["chains"] == {"D": BINDER_SEQUENCE}
 
 
+def test_terminal_refold_pool_prefers_diverse_parents_before_filling() -> None:
+    config = make_config(post_filter_top_k=1, post_refold_pool_multiplier=2)
+    dup_a = {**history_record("dup_a", 1.0, True), "sequence": "AAAAAAAAAA"}
+    dup_b = {**history_record("dup_b", 1.1, True), "sequence": "AAAAAAAAAA"}
+    diverse = {**history_record("diverse", 1.5, True), "sequence": "GGGGGGGGGG"}
+    pool = DesignOrchestrator._terminal_refold_pool([dup_a, dup_b, diverse], config)
+    assert [item["candidate_id"] for item in pool] == ["dup_a", "diverse"]
+
+
+def test_epitope_analysis_request_coerces_common_llm_cdr_region_shapes() -> None:
+    from opendde_harness.plugin.protein_design.core.contracts import EpitopeAnalysisRequest
+
+    req1 = EpitopeAnalysisRequest.model_validate(
+        {
+            "structure_path": "/a.cif",
+            "antibody_chains": ["D"],
+            "antigen_chains": ["A"],
+            "cdr_regions": {"H1": [25, 28], "H2": {"start": 49, "end": 51}},
+        }
+    )
+    assert req1.cdr_regions == {"D": {"H1": [25, 26, 27, 28], "H2": [49, 50, 51]}}
+
+    req2 = EpitopeAnalysisRequest.model_validate(
+        {
+            "structure_path": "/a.cif",
+            "antibody_chains": ["D"],
+            "antigen_chains": ["A"],
+            "cdr_regions": {"D": [[25, 27], [49, 50]]},
+        }
+    )
+    assert req2.cdr_regions == {"D": {"CDR1": [25, 26, 27], "CDR2": [49, 50]}}
+
+
 # --- PostFilter fallback --------------------------------------------------------------
 
 

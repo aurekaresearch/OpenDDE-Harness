@@ -164,11 +164,25 @@ class UnifiedCases:
         current = candidate_rows(cell_id, protein)
         rows = list(current)
         proteins = {cell_id: protein}
+        # Track existing stable cluster memberships so incremental clustering reuses cluster IDs
+        # instead of re-clustering every historical structure from scratch on every cycle.
+        existing_cluster_by_sha: dict[str, str] = {}
+        existing_cluster_members: dict[str, set[str]] = {}
+        existing_cluster_cases: dict[str, set[str]] = {}
         for row in self.records():
             previous = row["data"].get("protein")
             if previous and all(previous.get(k) == protein.get(k) for k in ("target", "protocol", "conditions")):
                 proteins[row["logical_id"]] = previous
                 rows.extend(candidate_rows(row["logical_id"], previous))
+                for group in previous.get("clusters", []):
+                    gid = group.get("id")
+                    if not isinstance(gid, str) or not gid:
+                        continue
+                    members = group.get("member_structure_sha256") or []
+                    existing_cluster_members.setdefault(gid, set()).update(members)
+                    existing_cluster_cases.setdefault(gid, set()).add(row["logical_id"])
+                    for sha in members:
+                        existing_cluster_by_sha.setdefault(sha, gid)
         # The existing interface adapter only admits explicitly identified dimers.
         eligible = [
             r
@@ -180,12 +194,32 @@ class UnifiedCases:
         if eligible and protein.get("target") and protein.get("protocol"):
             from ..retrieval.interface_clustering import cluster_records
 
+            # Above 32 structures, cluster current cycle structures against one representative
+            # per existing cluster (plus any unclustered rows) so runtime stays O(clusters) instead of O(N^2).
+            if len(eligible) > 32 and existing_cluster_by_sha:
+                current_ids = {r["id"] for r in current}
+                cluster_inputs = [r for r in eligible if r["id"] in current_ids]
+                seen_ids = set(current_ids)
+                rep_clusters: set[str] = set()
+                for r in eligible:
+                    if r["id"] in seen_ids:
+                        continue
+                    sha = r["_artifacts"][r["structure_path"]]["sha256"]
+                    gid = existing_cluster_by_sha.get(sha)
+                    if gid is None or gid not in rep_clusters:
+                        cluster_inputs.append(r)
+                        seen_ids.add(r["id"])
+                        if gid is not None:
+                            rep_clusters.add(gid)
+            else:
+                cluster_inputs = eligible
+
             try:
-                receipt = cluster_records(CandidateView(self.memory, eligible), [r["id"] for r in eligible])
+                receipt = cluster_records(CandidateView(self.memory, cluster_inputs), [r["id"] for r in cluster_inputs])
             except (RuntimeError, OSError, ValueError) as exc:
                 protein["clustering"] = dict(status="unavailable", reason=str(exc))
             else:
-                by_id = {r["id"]: r for r in eligible}
+                by_id = {r["id"]: r for r in cluster_inputs}
                 proof = digest(receipt)
                 protein["clustering"] = dict(status="completed", method=receipt["method"], receipt_sha256=proof)
                 # Store the actual native receipt, not an invented similarity class.
@@ -197,15 +231,36 @@ class UnifiedCases:
                     local = [r for r in current if r["id"] in members]
                     if not local:
                         continue
-                    hashes = sorted({by_id[i]["_artifacts"][by_id[i]["structure_path"]]["sha256"] for i in members})
-                    refs = {by_id[i]["canonical_case_id"] for i in members}
+                    local_hashes = {by_id[i]["_artifacts"][by_id[i]["structure_path"]]["sha256"] for i in members}
+                    matched_existing = sorted(
+                        {existing_cluster_by_sha[sha] for sha in local_hashes if sha in existing_cluster_by_sha}
+                    )
+                    if matched_existing:
+                        cluster_id = matched_existing[0]
+                        all_hashes = set(local_hashes)
+                        refs = {by_id[i]["canonical_case_id"] for i in members}
+                        for gid in matched_existing:
+                            all_hashes.update(existing_cluster_members.get(gid, ()))
+                            refs.update(existing_cluster_cases.get(gid, ()))
+                        hashes = sorted(all_hashes)
+                    else:
+                        rep_prefix = group["representative_interface_id"].partition("_")[0]
+                        rep_info = (receipt.get("inputs") or {}).get(rep_prefix) or {}
+                        rep_sha = rep_info.get("sha256") or sorted(local_hashes)[0]
+                        rep_roles = sorted((rep_info.get("chain_roles") or {}).items())
+                        cluster_id = (
+                            "interface-"
+                            + digest([protein.get("target"), protein.get("protocol"), rep_sha, rep_roles])[:24]
+                        )
+                        hashes = sorted(local_hashes)
+                        refs = {by_id[i]["canonical_case_id"] for i in members}
                     try:
                         semantics = semantic_subclusters(refs, proteins, self.memory.embedder)
                     except (RuntimeError, OSError, ValueError) as exc:
                         semantics = dict(status="unavailable", reason=str(exc), groups=[], transfer_validated=False)
                     protein["clusters"].append(
                         dict(
-                            id="interface-" + digest([proof, group["representative_interface_id"]])[:24],
+                            id=cluster_id,
                             method=receipt["method"],
                             receipt_sha256=proof,
                             candidate_ids=sorted({r["candidate_id"] for r in local}),

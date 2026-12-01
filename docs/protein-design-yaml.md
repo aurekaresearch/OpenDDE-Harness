@@ -261,7 +261,12 @@ Names in this table are relative to `design`.
 | `esm_device` | Unset | ESM2 device hint such as `cuda:0`; compute placement/runtime may determine the actual device. API folding still uses local ESM2 for relevant scoring/proposals. |
 | `post_refold_filter` | Optional mapping | Optional terminal SolubleMPNN/refold/filter stage. |
 | `post_refold_filter.enabled` | `false` | Enable terminal refolding and agent ranking. Extra computation follows the search. |
-| `post_refold_filter.top_k` | `20`; positive integer | Maximum final selections; also determines the current bounded refold parent pool. Has no effect when disabled. |
+| `post_refold_filter.top_k` | `20`; positive integer | Maximum final selections; also anchors the bounded refold parent pool and default shortlist headroom. Has no effect when disabled. |
+| `post_refold_filter.pool_multiplier` | `2`; positive integer | Caps the diversity-selected refold parent pool at `pool_multiplier * top_k`. |
+| `post_refold_filter.mpnn_survivors_per_parent` | `4`; positive integer | Maximum distinct valid SolubleMPNN variants refolded per selected parent. |
+| `post_refold_filter.include_parents` | `false` | When `true`, also refolds each selected trajectory parent sequence directly (under the held-out `post_refold` seed) alongside its MPNN children so winning trajectory sequences can be evaluated without MPNN drift. |
+| `post_refold_filter.mpnn_temperature` | Unset (backend default); positive float | Optional SolubleMPNN sampling temperature passed to the compute backend (e.g., `0.1` to curb pose drift). |
+| `post_refold_filter.shortlist_size` | Unset (`max(80, min(top_k * 2, top_k + 80))`); positive integer | Optional cap on eligible candidates forwarded to the PostFilter Agent shortlist. |
 
 Terminal refolding waits through the compute queue without a client deadline. For local and Docker batches, the default worker execution windows are 900 seconds (resident worker) and 7200 seconds (one-shot). At the end of each window, a newly published candidate/seed prediction extends the wait by one more window. A window without a new prediction triggers backend cleanup. Startup has its own deadline. A long first prediction can exhaust the first window. Setting the active backend's `fold.persistent_worker_timeout_seconds` or `fold.subprocess_timeout_seconds` explicitly enforces a fixed execution limit. Remote API jobs retain their service polling and timeout settings. Ordinary design rounds keep the one-hour client deadline.
 
@@ -312,16 +317,24 @@ change selected terms only.
 | `esm2` | 0.1 | ESM2 sequence-prior loss. |
 
 Terminal refolding currently uses unique, gate-passing, finitely scored trajectory
-parents ordered by the objective, capped at `4 * top_k`. SolubleMPNN samples 40
-variants per parent and selects up to the required four distinct valid variants
-for refolding. Failed or insufficient groups remain failures.
+parents ordered by the objective (preferring sequence-diverse parents below 90%
+positional identity before filling remaining slots), capped at
+`pool_multiplier * top_k` (default `2 * top_k`). SolubleMPNN samples 40 variants
+per parent (using `mpnn_temperature` when configured) and selects up to
+`mpnn_survivors_per_parent` (default `4`) distinct valid variants for refolding;
+setting `include_parents: true` also retains each parent baseline sequence for
+held-out refolding. Failed or insufficient groups remain failures.
 
-Post-filter input is bounded to `max(80, top_k)` eligible candidates. The shortlist
-round-robins leaders in interface/fold confidence, pose RMSD, sequence likelihood,
-the configured objective, and (for antibodies) CDR/framework contact fractions.
-An ID-ordered queue provides coverage for sparse evidence. It prefers sequences
-below 90% positional identity to those already admitted, then fills remaining
-slots without the diversity preference. This is a deterministic context-reduction
+Post-filter input defaults to `max(80, min(top_k * 2, top_k + 80))` eligible
+candidates (overridable via `shortlist_size`) so the PostFilter Agent has
+headroom above `top_k`. The shortlist prioritizes non-collapsed candidates
+(finite `ipTM >= 0.5` and `ipSAE >= 0.2` when present) ahead of collapsed
+interfaces, round-robining leaders in interface/fold confidence, pose RMSD,
+sequence likelihood, the configured objective, and (for antibodies)
+CDR/framework contact fractions. An ID-ordered queue covers only sparse-evidence
+candidates lacking primary metrics. It prefers sequences below 90% positional
+identity to those already admitted, then fills remaining slots within the same
+tier without the diversity preference. This is a deterministic context-reduction
 heuristic, not a validated biological quality score or a guarantee of global Top-K.
 Missing metrics remain unknown. All candidates and full evidence remain in the
 artifact; the model sees concise projections and explicitly marked excerpts.

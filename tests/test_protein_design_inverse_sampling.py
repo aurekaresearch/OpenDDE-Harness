@@ -184,6 +184,47 @@ async def test_prepare_post_mpnn_deduplicates_sequences_across_parents():
     assert len(set(seqs)) == 8
 
 
+async def test_prepare_post_mpnn_supports_parent_baselines_survivor_cap_and_temperature():
+    import asyncio
+
+    from opendde_harness.plugin.protein_design.core.contracts import Candidate, WorkflowConfig
+    from opendde_harness.plugin.protein_design.core.post_mpnn import prepare_post_mpnn
+
+    aas = "ACDEFGHIKLMNPQRSTVWY"
+    all_40 = [a + b + "DE" for a in aas[:4] for b in aas[:10]]
+    seen_params = []
+
+    class PoolCompute:
+        async def generate_soluble_mpnn(self, request):
+            seen_params.append(dict(request.parameters))
+            return {
+                "candidates": [
+                    {"chains": {"B": seq}, "metadata": {"soluble_mpnn_scores": {"B": float(i)}}}
+                    for i, seq in enumerate(all_40)
+                ]
+            }
+
+    parents = [
+        Candidate(candidate_id="p0", sequence="ACDE", structure_path="/0.cif", metadata={"chains": {"B": "ACDE"}}),
+        Candidate(candidate_id="p1", sequence="GGDE", structure_path="/1.cif", metadata={"chains": {"B": "GGDE"}}),
+    ]
+    config = WorkflowConfig(
+        target="T",
+        binder_chains={"B": "ACDE"},
+        mutable_positions={"B": [0, 1]},
+        post_refold_mpnn_survivors_per_parent=2,
+        post_refold_include_parents=True,
+        post_refold_mpnn_temperature=0.1,
+    )
+    children = await prepare_post_mpnn(PoolCompute(), parents, config, "task", asyncio.Event())
+    assert seen_params == [{"temperature": 0.1}, {"temperature": 0.1}]
+    parent_rows = [c for c in children if c.metadata.get("is_parent_baseline")]
+    mpnn_rows = [c for c in children if not c.metadata.get("is_parent_baseline")]
+    assert [c.candidate_id for c in parent_rows] == ["p0", "p1"]
+    assert len(mpnn_rows) == 4
+    assert len({c.sequence for c in children}) == 6
+
+
 async def test_inverse_folding_partial_repair_renumbers_ids_and_esm2_skips_llm_audit():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock

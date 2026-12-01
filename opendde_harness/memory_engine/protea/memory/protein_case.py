@@ -516,6 +516,14 @@ def dream_bindings(development, cases):
     return result
 
 
+MAX_APPLICABILITY_HASHES = 64
+
+
+def _bounded_hashes(values, key: str) -> list[str]:
+    """Keep unique hashes bounded via an associative monoid so incremental merges match full recomputation."""
+    return sorted({item for entry in values for item in entry[key]})[:MAX_APPLICABILITY_HASHES]
+
+
 def protein_scope(values):
     """Aggregate verified evidence from cases or replay into one publication contract."""
     if not values:
@@ -535,10 +543,10 @@ def protein_scope(values):
         version=BINDING_VERSION,
         target=target,
         protocol=protocol,
-        **{
-            key: sorted({i for v in values for i in v[key]})
-            for key in ("source_case_ids", "sequence_sha256", "structure_sha256", "cluster_refs")
-        },
+        source_case_ids=sorted({i for v in values for i in v["source_case_ids"]}),
+        cluster_refs=sorted({i for v in values for i in v["cluster_refs"]}),
+        sequence_sha256=_bounded_hashes(values, "sequence_sha256"),
+        structure_sha256=_bounded_hashes(values, "structure_sha256"),
         source_case_versions={i: version for v in values for i, version in v["source_case_versions"].items()},
         conditions=[json.loads(s) for s in sorted({canonical(c) for v in values for c in v["conditions"]})],
         transfer_status="hypothesis_requires_query_match",

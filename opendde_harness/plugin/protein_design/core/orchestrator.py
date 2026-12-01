@@ -59,7 +59,7 @@ from opendde_harness.plugin.protein_design.servers.client import ProteinDesignCo
 from opendde_harness.tracing import trace
 
 ProgressCallback = Callable[[TaskSnapshot], Awaitable[None] | None]
-POST_REFOLD_POOL_MULTIPLIER = 4
+POST_REFOLD_POOL_MULTIPLIER = 2
 
 logger = logging.getLogger(__name__)
 
@@ -1083,7 +1083,11 @@ class DesignOrchestrator:
                 if stop_event.is_set():
                     raise RuntimeError("Task stopped before post-filter")
                 shortlist = shortlist_candidates(
-                    eligible, top_k=config.post_filter_top_k, minimize=config.minimize, design_type=config.design_type
+                    eligible,
+                    top_k=config.post_filter_top_k,
+                    minimize=config.minimize,
+                    design_type=config.design_type,
+                    shortlist_limit=config.post_filter_shortlist_size,
                 )
                 post_filter = await self._phases.post_filter_run(config, shortlist, analysis)
                 if stop_event.is_set():
@@ -1186,8 +1190,35 @@ class DesignOrchestrator:
             and math.isfinite(record["objective"])
         ]
         retained.sort(key=lambda record: float(record["objective"]), reverse=not config.minimize)
+        cap = config.post_refold_pool_multiplier * max(int(config.post_filter_top_k), 1)
+        chosen: list[dict[str, Any]] = []
+        chosen_ids: set[str] = set()
+        # Pass 1: prefer sequence-diverse parents (< 90% identity) so one cluster cannot monopolize MPNN slots.
+        for record in retained:
+            if len(chosen) >= cap:
+                break
+            seq = str(record.get("sequence") or "")
+            if seq and any(
+                sum(a == b for a, b in zip(seq, str(other.get("sequence") or "")))
+                / max(len(seq), len(str(other.get("sequence") or "")))
+                >= 0.9
+                for other in chosen
+                if other.get("sequence")
+            ):
+                continue
+            chosen.append(record)
+            chosen_ids.add(record["candidate_id"])
+        # Pass 2: fill any remaining slots best-first.
+        if len(chosen) < cap:
+            for record in retained:
+                if len(chosen) >= cap:
+                    break
+                if record["candidate_id"] in chosen_ids:
+                    continue
+                chosen.append(record)
+                chosen_ids.add(record["candidate_id"])
         pool = []
-        for record in retained[: POST_REFOLD_POOL_MULTIPLIER * max(int(config.post_filter_top_k), 1)]:
+        for record in chosen:
             metadata = {**(record.get("metadata") or {}), "post_refold_success": False}
             for key in ("parent_id", "skill_id", "cycle", "population_action", "chains"):
                 if key in record:
@@ -1381,7 +1412,11 @@ class DesignOrchestrator:
         output = PostFilterAgentOutput.model_validate(value)
         by_id = {candidate.candidate_id: candidate for candidate in eligible}
         shortlist = shortlist_candidates(
-            eligible, top_k=config.post_filter_top_k, minimize=config.minimize, design_type=config.design_type
+            eligible,
+            top_k=config.post_filter_top_k,
+            minimize=config.minimize,
+            design_type=config.design_type,
+            shortlist_limit=config.post_filter_shortlist_size,
         )
         shortlisted_ids = {item.candidate_id for item in shortlist}
         decisions = output.decisions

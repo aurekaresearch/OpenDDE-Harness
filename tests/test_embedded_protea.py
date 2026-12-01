@@ -347,3 +347,30 @@ def test_case_summary_schema_allows_extended_context_and_observation_bounds():
                 "limitations": {"text": "l" * 501, "evidence_ids": ["child_1"]},
             }
         )
+
+
+def test_protein_scope_bounds_hash_lists_while_preserving_source_cases_and_clusters():
+    from opendde_harness.memory_engine.protea.memory.protein_case import MAX_APPLICABILITY_HASHES, protein_scope
+
+    values = [
+        dict(
+            target="CCL24_EPI01",
+            protocol="proto",
+            source_case_ids=[f"case-{i}"],
+            source_case_versions={f"case-{i}": f"v-{i}"},
+            sequence_sha256=[f"seq-{i:04d}"],
+            structure_sha256=[f"str-{i:04d}"],
+            cluster_refs=["interface-stable-1"],
+            conditions=[{"design_type": "antibody"}],
+        )
+        for i in range(95)
+    ]
+    bound = protein_scope(values)
+    assert len(bound["source_case_ids"]) == 95
+    assert bound["cluster_refs"] == ["interface-stable-1"]
+    assert len(bound["sequence_sha256"]) == MAX_APPLICABILITY_HASHES
+    assert len(bound["structure_sha256"]) == MAX_APPLICABILITY_HASHES
+    # Incremental merges must stay associative with full recomputation from source cases.
+    incremental = protein_scope([protein_scope(values[:70]), protein_scope(values[70:])])
+    assert incremental == bound
+    assert protein_scope(list(reversed(values))) == bound

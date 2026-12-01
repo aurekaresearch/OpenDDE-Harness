@@ -237,13 +237,22 @@ ten supported keys and set every unused term explicitly to `0.0`.
 | `esm_device` | ESM-2 device hint. | Example: `cuda:0`. |
 | `post_refold_filter.enabled` | Generate SolubleMPNN variants from trajectory structures, refold selected sequences, and let the PostFilter Agent rank usable results. | Default `false`. |
 | `post_refold_filter.top_k` | Maximum number selected from the Agent's final order. | Default `20`; positive. |
+| `post_refold_filter.pool_multiplier` | Refold parent pool cap expressed as `pool_multiplier * top_k`. | Default `2`; positive integer. |
+| `post_refold_filter.mpnn_survivors_per_parent` | Maximum distinct valid SolubleMPNN variants refolded per selected parent. | Default `4`; positive integer. |
+| `post_refold_filter.include_parents` | Also include each selected trajectory parent sequence directly in terminal refolding alongside its MPNN children. | Default `false`. |
+| `post_refold_filter.mpnn_temperature` | Optional SolubleMPNN sampling temperature passed to compute (e.g. `0.1`). | Unset; positive float. |
+| `post_refold_filter.shortlist_size` | Optional PostFilter Agent shortlist cap. | Unset (`max(80, min(top_k * 2, top_k + 80))`); positive integer. |
 
 When enabled, terminal refolding uses a bounded set of unique, gate-passing,
-finitely scored trajectory parents (at most `4 * top_k`), ordered by the objective.
-SolubleMPNN produces variants for refolding; inspect final selection errors and
-mode because invalid agent ranking can fall back to objective ordering. See the
-complete reference for the current selection policy. Only `enabled` and `top_k`
-are accepted in this block.
+finitely scored trajectory parents (at most `pool_multiplier * top_k`, default
+`2 * top_k`), ordered by the objective with a `<90%` sequence-identity diversity
+pass. SolubleMPNN produces up to `mpnn_survivors_per_parent` variants per parent
+for refolding (plus the parent baseline when `include_parents: true`); inspect
+final selection errors and mode because invalid agent ranking can fall back to
+objective ordering. See the complete reference for the current selection policy.
+Only `enabled`, `top_k`, `pool_multiplier`, `mpnn_survivors_per_parent`,
+`include_parents`, `mpnn_temperature`, and `shortlist_size` are accepted in this
+block.
 
 Supported antibody router keys are:
 
