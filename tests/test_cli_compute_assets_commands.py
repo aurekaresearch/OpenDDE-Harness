@@ -133,8 +133,8 @@ def test_local_preparation_uses_both_roots(tmp_path, monkeypatch, additional):
     assert (weights / "soluble_mpnn/solublempnn_v_48_020.pt").is_file()
     assert not (weights / "checkpoint").exists() and not (data / "soluble_mpnn").exists()
     assert len((weights / "SHA256SUMS").read_text().splitlines()) == 6
-    assert len((data / "SHA256SUMS").read_text().splitlines()) == 4
-    assert (data / "checkpoint/opendde_v2.pt") not in downloads
+    assert len((data / "SHA256SUMS").read_text().splitlines()) == 5
+    assert downloads.count(data / "checkpoint/opendde_v2.pt") == 1
     assert downloads.count(data / "common/components.cif") == 1
     # Prepared with the general checkpoint, so inspect the same one rather than the default.
     report = compute_assets.inspect_assets(weights, opendde_root=data, with_opendde=True, checkpoint="opendde_v2.pt")
@@ -338,7 +338,9 @@ def test_soluble_mpnn_tries_graylab_then_project_hf_repo_with_mirror_then_ipd(tm
 
     data = b"mpnn"
     graylab, project, ipd = compute_assets.SOLUBLE_MPNN_SOURCES
-    assert graylab.startswith("https://ipd.graylab.jhu.edu/") and project.startswith(compute_assets.MODEL_ROOT + "/")
+    assert graylab.startswith("https://ipd.graylab.jhu.edu/") and project.startswith(
+        compute_assets.LEGACY_MPNN_MODEL_ROOT + "/"
+    )
     asset = next(
         item for item in compute_assets.shared_asset_plan() if item.relative_path == compute_assets.SOLUBLE_MPNN_WEIGHTS
     )
@@ -466,14 +468,18 @@ def test_asset_inspection_is_mode_aware_and_detects_corruption(tmp_path, monkeyp
     assert verified["files"][0]["error"] == "SHA256 mismatch"
 
 
-def test_the_default_checkpoint_is_the_rc_checkpoint():
-    """This harness designs antibodies; the general checkpoint stays available by name."""
+def test_the_default_checkpoint_is_the_released_v2_checkpoint():
+    """OpenDDE v2.0.0 uses a single unified checkpoint with published Hugging Face URL and SHA256."""
     from opendde_harness.cli import compute_assets
     from opendde_harness.plugin.protein_design.core.asset_paths import DEFAULT_CHECKPOINT
 
     assert DEFAULT_CHECKPOINT == "opendde_v2.pt"
-    assert set(compute_assets.CHECKPOINTS) == {"opendde_v2.pt"}
-    assert compute_assets.asset_plan(DEFAULT_CHECKPOINT)[0].relative_path == "checkpoint/opendde_v2.pt"
+    assert set(compute_assets.CHECKPOINTS) == {"opendde_v2.pt", "opendde_v2_co.pt"}
+    plan = compute_assets.asset_plan(DEFAULT_CHECKPOINT)
+    assert plan[0].relative_path == "checkpoint/opendde_v2.pt"
+    assert plan[0].url.endswith("/checkpoints/v2/opendde_v2.pt")
+    assert plan[0].sha256 == "7befb64c6007abc3c76bad105e9bb9ab44130eab937e82b85d4f65d4662fe492"
+    assert plan[0].size == 2043703343
 
 
 def test_the_assets_module_loads_under_the_container_runtime():

@@ -753,14 +753,12 @@ def wizard_run(monkeypatch):
     return run
 
 
-@pytest.mark.parametrize(
-    "mode,expected", [("antibody", ["antibody"]), ("minibinder", ["minibinder"]), ("both", ["antibody", "minibinder"])]
-)
-def test_local_wizard_selects_checkpoint_modes(wizard_run, mode, expected):
-    transcript, outcome = wizard_run({}, ["local", "local", mode, True])
-    assert outcome["prepared"].design_modes == expected
-    assert outcome["saved"]["compute_docker"]["design_modes"] == expected
-    assert "opendde_v2.pt" in transcript
+def test_local_wizard_uses_unified_v2_checkpoint_without_design_mode_prompt(wizard_run):
+    transcript, outcome = wizard_run({}, ["local", "local", True])
+    assert outcome["prepared"].design_modes == []
+    assert outcome["saved"]["compute_docker"]["design_modes"] == []
+    assert "Prepare checkpoints for:" not in transcript
+    assert "OpenDDE v2: opendde_v2.pt" in transcript
     assert outcome["prepared"].opendde_checkpoint.endswith("opendde_v2.pt")
 
 

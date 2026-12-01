@@ -28,8 +28,11 @@ from opendde_harness.plugin.protein_design.core.asset_paths import (
     opendde_cache_path,
 )
 
-MODEL_REV = "eddd563ce96571f784012edd8f045181c8f8627d"
+MODEL_REV = "e37b53cd1a703bb96a51daa48981126721768369"
 MODEL_ROOT = f"https://huggingface.co/aurekaresearch/OpenDDE/resolve/{MODEL_REV}"
+LEGACY_MPNN_MODEL_ROOT = (
+    "https://huggingface.co/aurekaresearch/OpenDDE/resolve/eddd563ce96571f784012edd8f045181c8f8627d"
+)
 ESM_MODEL = "facebook/esm2_t33_650M_UR50D"
 ESM_FILES = ("config.json", "model.safetensors", "special_tokens_map.json", "tokenizer_config.json", "vocab.txt")
 
@@ -81,13 +84,24 @@ class Asset:
 SOLUBLE_MPNN_WEIGHTS = "soluble_mpnn/solublempnn_v_48_020.pt"
 SOLUBLE_MPNN_SOURCES = (
     "https://ipd.graylab.jhu.edu/ligandmpnn/solublempnn_v_48_020.pt",
-    f"{MODEL_ROOT}/{SOLUBLE_MPNN_WEIGHTS}",
+    f"{LEGACY_MPNN_MODEL_ROOT}/{SOLUBLE_MPNN_WEIGHTS}",
     "https://files.ipd.uw.edu/pub/ligandmpnn/solublempnn_v_48_020.pt",
 )
 ESM_SNAPSHOT_DIR = "huggingface/models--facebook--esm2_t33_650M_UR50D"
 
 
-CHECKPOINTS = {DEFAULT_CHECKPOINT: (None, "")}
+CHECKPOINTS: dict[str, tuple[int, str, str]] = {
+    DEFAULT_CHECKPOINT: (
+        2043703343,
+        "7befb64c6007abc3c76bad105e9bb9ab44130eab937e82b85d4f65d4662fe492",
+        "checkpoints/v2/opendde_v2.pt",
+    ),
+    "opendde_v2_co.pt": (
+        2043716810,
+        "230f9e30e3075ab31d8ccc8fabc27042b78f82d4c58202d435ddd5681c82c27d",
+        "checkpoints/v2/opendde_v2_co.pt",
+    ),
+}
 COMMON = {
     "components.cif": (490777362, "bb31ae5cf6c8bc669924313077cb4231ee5ffefd3a20118cd14f3ec89f8bb6a5"),
     "components.cif.rdkit_mol.pkl": (142498117, "d1cfb71f5993a3ebea7c47877022d7f597bbfbaf86e28a4770e957da6c50cd35"),
@@ -130,12 +144,8 @@ def opendde_root(saved: Mapping[str, Any] | None = None) -> Path:
 
 
 def asset_plan(checkpoint: str) -> list[Asset]:
-    if checkpoint == DEFAULT_CHECKPOINT:
-        # This RC distributes code separately from its operator-supplied weights.
-        assets = [Asset(f"checkpoint/{checkpoint}", "", "")]
-    else:
-        size, digest = CHECKPOINTS[checkpoint]
-        assets = [Asset(f"checkpoint/{checkpoint}", f"{MODEL_ROOT}/{checkpoint}", digest, size)]
+    size, digest, remote_path = CHECKPOINTS[checkpoint]
+    assets = [Asset(f"checkpoint/{checkpoint}", f"{MODEL_ROOT}/{remote_path}", digest, size)]
     assets.extend(
         Asset(f"common/{name}", f"{MODEL_ROOT}/common/{name}", digest, size) for name, (size, digest) in COMMON.items()
     )

@@ -553,7 +553,7 @@ class PythonProteinDesignHarness:
             status = checkpoint_status(checkpoint, kind)
             if not status["ready"]:
                 raise ValueError(
-                    f"{kind} checkpoint {checkpoint}: {status['error']}; run ddeharness compute prepare --mode local --design-mode {kind}"
+                    f"{kind} checkpoint {checkpoint}: {status['error']}; run ddeharness compute prepare --mode local"
                 )
             options["checkpoint_path"] = str(checkpoint)
         task_output = self._task_output_path(payload)

@@ -51,17 +51,16 @@ mutation; full redesign, inverse folding and terminal MPNN redesign obey the mut
 Inverse folding requires a successful parent structure. `bootstrap_full_redesign_cycles`
 and `stagnation_full_redesign_threshold` enable minibinder full-design resets.
 
-Both design modes use the supplied `opendde_v2.pt` checkpoint for built-in folding.
-An explicit `fold.checkpoint_path` may select another compatible v2 checkpoint.
-The worker checks readability before starting and the RC loads the state dictionary
+Both design modes use the unified OpenDDE `v2.0.0` `opendde_v2.pt` checkpoint for built-in folding.
+An explicit `fold.checkpoint_path` may select another compatible v2 checkpoint (such as `opendde_v2_co.pt`).
+The worker checks readability before starting and OpenDDE `v2.0.0` loads the state dictionary
 strictly. Local onboarding shares the checkpoint and common data between both modes.
-To prepare both on a compute host:
+To prepare on a compute host:
 
 ```bash
-ddeharness compute prepare --mode local --design-mode both
+ddeharness compute prepare --mode local
 ```
 
-Use `--design-mode antibody` or `--design-mode minibinder` to prepare only that mode.
 Downloads verify published sizes and SHA256; routine readiness checks do not rehash
 multi-gigabyte weights. API mode does not require local OpenDDE checkpoints.
 

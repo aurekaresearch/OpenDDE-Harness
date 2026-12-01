@@ -1,6 +1,6 @@
 # Build the compute runtime image
 
-The image (`aurekaresearch/opendde-harness:v2`) contains Python 3.12 dependencies, CUDA 12.8 runtime libraries, tool binaries (FoldMason, Open Babel, PLIP launcher), and the pinned OpenDDE v2 RC codebase baked into `/opt/opendde` (`STRUCTPRED_OPENDDE_CODE_DIR=/opt/opendde`).
+The image (`aurekaresearch/opendde-harness:v2`) contains Python 3.12 dependencies, CUDA 12.8 runtime libraries, tool binaries (FoldMason, Open Babel, PLIP launcher), and the pinned OpenDDE v2 (`v2.0.0`) codebase baked into `/opt/opendde` (`STRUCTPRED_OPENDDE_CODE_DIR=/opt/opendde`).
 Harness, LigandMPNN and PLIP source code and all model assets remain on
 the host. Mount the codebase at `/workspace`, Harness tool weights at `/weights` and, for local folding, OpenDDE data at `/opendde`, all
 read-only. Results use a separate writable mount at `/output`.
@@ -12,15 +12,13 @@ OpenDDE v2 folding runs inside the same pinned Python 3.12 / PyTorch 2.7.1+cu128
 ## Build
 
 Use a Linux x86-64 host with Docker Buildx/BuildKit, GNU `timeout`, network access
-and enough disk space for CUDA dependencies. Supply the pinned OpenDDE v2 RC
-source tree via `OPENDDE_SOURCE_DIR` or its tarball via `OPENDDE_ARCHIVE` (when
-the pinned commit is not yet publicly downloadable from GitHub), then run from
-the repository root:
+and enough disk space for CUDA dependencies. Run from the repository root (the pinned OpenDDE `v2.0.0` tarball is fetched automatically from GitHub, or you can supply a local source tree via `OPENDDE_SOURCE_DIR` / `OPENDDE_ARCHIVE`):
 
 ```bash
+bash docker/build.sh
+# or from a local checkout / archive:
 OPENDDE_SOURCE_DIR=/path/to/OpenDDE bash docker/build.sh
-# or from an archive:
-OPENDDE_ARCHIVE=/path/to/opendde-72f47520ad2c80b4b3698111ab482073ef26e74f.tar.gz bash docker/build.sh
+OPENDDE_ARCHIVE=/path/to/opendde-19bd569566c62e19879f1fd7cf77b55490336b69.tar.gz bash docker/build.sh
 ```
 
 When GitHub tarball downloads are restricted or slow, FoldMason can likewise be
@@ -79,7 +77,7 @@ To copy existing local assets without downloading, use an empty staging director
 mkdir -p /shared/staged-models
 SOLUBLE_MPNN_WEIGHTS=/existing/soluble_mpnn \
 ESM_CACHE=/existing/huggingface \
-OPENDDE_CHECKPOINT=/existing/opendde_abag.pt \
+OPENDDE_CHECKPOINT=/existing/opendde_v2.pt \
 OPENDDE_COMMON_DIR=/existing/common \
   bash docker/prepare-models.sh /shared/staged-models
 ```

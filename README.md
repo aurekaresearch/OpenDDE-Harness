@@ -10,7 +10,11 @@
 
 Harness for agentic antibody design: prepare targets, optimize CDR sequences, predict structures with OpenDDE, and inspect results. Supports VHH, scFv and paired VH/VL binders while preserving configured fixed residues.
 
-This checkout uses OpenDDE v2 (bundled in the `aurekaresearch/opendde-harness:v2` compute image at `/opt/opendde`) for built-in folding with per-cycle fold seed rotation (`fold.rotate_seeds: true`), and embedded [Protea project memory](opendde_harness/memory_engine/protea/README.md) for recalling prior work by text, protein sequence, or structure.
+This branch (`feat/protea_memory_integration`) brings two major upgrades plus stability fixes:
+
+1. **OpenDDE v2 (`v2.0.0`)**: Built-in structure prediction upgraded to released [OpenDDE `v2.0.0`](https://github.com/aurekaresearch/OpenDDE) (bundled in `aurekaresearch/opendde-harness:v2` at `/opt/opendde`), using the unified `opendde_v2.pt` checkpoint for all design modes with automatic Hugging Face download/SHA256 verification and simplified onboarding.
+2. **Protea Memory System**: Embedded [Protea project memory](opendde_harness/memory_engine/protea/README.md) powered by MV2 archives (prebuilt `protea-mv2` wheels) for recalling prior work by text, protein sequence, or structure, with incremental interface clustering, bounded skill applicability, and evidence-audited extraction.
+3. **Design-Loop & Reliability Fixes**: Deterministic per-cycle fold seed rotation with disjoint held-out `post_refold` seeds (`fold.rotate_seeds: true`, zero GPU worker reload) to prevent single-seed reward hacking, bounded/temperature-controlled `post_refold` with optional parent baselines, tiered `post_filter` shortlisting, and `analyze_epitope` schema normalization.
 
 - Guided setup and reviewed design plans in natural language.
 - Generate antibody sequences through LLM reasoning and structural verification.
@@ -117,7 +121,7 @@ Local compute requires Linux x86-64 and Docker; CUDA also requires NVIDIA driver
 and NVIDIA Container Toolkit. See [onboarding](docs/onboarding.md) for setup and
 model preparation details.
 
-This branch uses the `aurekaresearch/opendde-harness:v2` (`cu128-torch271-opendde-v2`) compute image, which integrates the pinned OpenDDE v2 RC codebase at `/opt/opendde` on the CUDA 12.8 / Python 3.12 runtime. Place the matching `opendde_v2.pt` checkpoint under `$OPENDDE_ROOT_DIR/checkpoint/` (default `~/.cache/opendde/checkpoint/`). Built-in folding uses one device per inference worker and rotates fold seeds deterministically per search cycle with disjoint held-out `post_refold` seeds by default (`fold.rotate_seeds: true`) to prevent single-seed reward hacking without reloading persistent GPU workers. For an unmanaged local worker outside Docker, set `STRUCTPRED_OPENDDE_CODE_DIR` to the OpenDDE v2 checkout and `STRUCTPRED_OPENDDE_PYTHON` if using a separate interpreter.
+This branch uses the `aurekaresearch/opendde-harness:v2` (`cu128-torch271-opendde-v2`) compute image, which integrates the released OpenDDE `v2.0.0` codebase at `/opt/opendde` on the CUDA 12.8 / Python 3.12 runtime. `ddeharness onboard` and `ddeharness compute prepare --mode local` automatically download and SHA256-verify the unified `opendde_v2.pt` checkpoint from Hugging Face (`aurekaresearch/OpenDDE` `checkpoints/v2/opendde_v2.pt`) into `$OPENDDE_ROOT_DIR/checkpoint/` (default `~/.cache/opendde/checkpoint/`) for all design modes. Built-in folding uses one device per inference worker and rotates fold seeds deterministically per search cycle with disjoint held-out `post_refold` seeds by default (`fold.rotate_seeds: true`) to prevent single-seed reward hacking without reloading persistent GPU workers. For an unmanaged local worker outside Docker, set `STRUCTPRED_OPENDDE_CODE_DIR` to the OpenDDE v2 checkout and `STRUCTPRED_OPENDDE_PYTHON` if using a separate interpreter.
 
 After setup, check your configuration, memory runtime, and compute readiness:
 

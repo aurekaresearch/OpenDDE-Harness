@@ -31,7 +31,10 @@ def prepare(
         None, "--checkpoint", help="OpenDDE checkpoint filename; used in local mode only."
     ),
     design_mode: Optional[str] = typer.Option(
-        None, "--design-mode", help="Prepare antibody, minibinder, or both checkpoints in local mode."
+        None,
+        "--design-mode",
+        hidden=True,
+        help="Deprecated compatibility option; OpenDDE v2 uses the unified opendde_v2.pt checkpoint for all design modes.",
     ),
     download_workers: int = typer.Option(2, "--download-workers", min=1, max=4),
     assets_only: bool = typer.Option(False, "--assets-only", help="Prepare weights only; skip runtime code."),

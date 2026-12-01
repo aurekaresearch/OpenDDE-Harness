@@ -4,6 +4,7 @@ The script runs inside the existing folding Docker image.  It loads the model on
 then rank 0 receives file-backed requests while all DDP ranks execute each batch.
 """
 
+import contextlib
 import json
 import logging
 import os
@@ -82,7 +83,10 @@ def _run_job(
             configs.seeds = []
         elif default_seeds is not None:
             configs.seeds = list(default_seeds)
-        runner.run_jobs(jobs[inference.DIST_WRAPPER.rank :: inference.DIST_WRAPPER.world_size])
+        kernel_context = getattr(inference, "opendde_kernel_inference_context", None)
+        cm = kernel_context(configs) if callable(kernel_context) else contextlib.nullcontext()
+        with cm:
+            runner.run_jobs(jobs[inference.DIST_WRAPPER.rank :: inference.DIST_WRAPPER.world_size])
         return None
     except Exception:
         return traceback.format_exc()
