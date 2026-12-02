@@ -25,7 +25,7 @@ Harness for agentic antibody design: prepare targets, optimize CDR sequences, pr
 
 - **2026-12-02: OpenDDE v2 (`v2.0.0`), upgraded Memory System, and design-loop reliability improvements!**
     - **OpenDDE v2 (`v2.0.0`)**: Upgraded built-in structure prediction to [OpenDDE `v2.0.0`](https://github.com/aurekaresearch/OpenDDE) (`aurekaresearch/opendde-harness:v2`) with the unified `opendde_v2.pt` checkpoint and automatic download verification.
-    - **Memory System Upgrade**: Upgraded to an embedded MV2-based memory system supporting text, protein sequence, and structure recall with interface clustering and evidence-audited extraction.
+    - **Memory System Upgrade**: Upgraded to an embedded memory system supporting text, protein sequence, and structure recall with interface clustering and evidence-audited extraction.
     - **Design-Loop Reliability**: Added per-cycle fold seed rotation with disjoint `post_refold` seeds (`fold.rotate_seeds: true`), bounded `post_refold`, tiered `post_filter`, and normalized `analyze_epitope` outputs.
 - **2026-09-09: Introducing OpenDDE Harness (preview) for agentic antibody design! Read the [technical report](docs/assets/OpenDDE_harness_tech_report.pdf).**
     - Design VHH, scFv, and paired VH/VL binders with LLM-guided sequence optimization and OpenDDE structure prediction.
