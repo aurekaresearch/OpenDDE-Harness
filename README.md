@@ -10,12 +10,6 @@
 
 Harness for agentic antibody design: prepare targets, optimize CDR sequences, predict structures with OpenDDE, and inspect results. Supports VHH, scFv and paired VH/VL binders while preserving configured fixed residues.
 
-This branch (`feat/protea_memory_integration`) brings two major upgrades plus stability fixes:
-
-1. **OpenDDE v2 (`v2.0.0`)**: Built-in structure prediction upgraded to released [OpenDDE `v2.0.0`](https://github.com/aurekaresearch/OpenDDE) (bundled in `aurekaresearch/opendde-harness:v2` at `/opt/opendde`), using the unified `opendde_v2.pt` checkpoint for all design modes with automatic Hugging Face download/SHA256 verification and simplified onboarding.
-2. **Protea Memory System**: Embedded [Protea project memory](opendde_harness/memory_engine/protea/README.md) powered by MV2 archives (prebuilt `protea-mv2` wheels) for recalling prior work by text, protein sequence, or structure, with incremental interface clustering, bounded skill applicability, and evidence-audited extraction.
-3. **Design-Loop & Reliability Fixes**: Deterministic per-cycle fold seed rotation with disjoint held-out `post_refold` seeds (`fold.rotate_seeds: true`, zero GPU worker reload) to prevent single-seed reward hacking, bounded/temperature-controlled `post_refold` with optional parent baselines, tiered `post_filter` shortlisting, and `analyze_epitope` schema normalization.
-
 - Guided setup and reviewed design plans in natural language.
 - Generate antibody sequences through LLM reasoning and structural verification.
 - Agentic evolutional discovery for antibody design.
@@ -29,6 +23,10 @@ This branch (`feat/protea_memory_integration`) brings two major upgrades plus st
 
 ## News
 
+- **2026-12-02: OpenDDE v2 (`v2.0.0`), upgraded Memory System, and design-loop reliability improvements!**
+    - **OpenDDE v2 (`v2.0.0`)**: Upgraded built-in structure prediction to [OpenDDE `v2.0.0`](https://github.com/aurekaresearch/OpenDDE) (`aurekaresearch/opendde-harness:v2`) with the unified `opendde_v2.pt` checkpoint and automatic download verification.
+    - **Memory System Upgrade**: Upgraded to an embedded MV2-based memory system supporting text, protein sequence, and structure recall with interface clustering and evidence-audited extraction.
+    - **Design-Loop Reliability**: Added per-cycle fold seed rotation with disjoint `post_refold` seeds (`fold.rotate_seeds: true`), bounded `post_refold`, tiered `post_filter`, and normalized `analyze_epitope` outputs.
 - **2026-09-09: Introducing OpenDDE Harness (preview) for agentic antibody design! Read the [technical report](docs/assets/OpenDDE_harness_tech_report.pdf).**
     - Design VHH, scFv, and paired VH/VL binders with LLM-guided sequence optimization and OpenDDE structure prediction.
     - Get started with the [installation guide](docs/installation.md), [onboarding](docs/onboarding.md), and [design examples](docs/examples/).
