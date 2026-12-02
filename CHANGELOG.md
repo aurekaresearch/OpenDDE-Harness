@@ -4,21 +4,112 @@ User-facing changes to OpenDDE Harness are documented here.
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-02
+
+OpenDDE Harness 0.0.6 upgrades built-in structure prediction to OpenDDE
+`v2.0.0`, replaces the external long-term memory service with an embedded
+project memory, and makes the design loop more robust against single-seed
+reward hacking. It also adds a standalone post-filter command.
+
+### Upgrading
+
+This release changes the compute image, the OpenDDE checkpoint, the memory
+backend, and several design defaults. Review existing configurations before
+restarting production tasks.
+
+- Python 3.12 is now required; Python 3.13 and newer are not supported. Install
+  with `uv tool install --python 3.12 opendde-harness`.
+- The default compute image is now `aurekaresearch/opendde-harness:v2`
+  (environment `cu128-torch271-opendde-v2`), which bundles the OpenDDE `v2.0.0`
+  code at `/opt/opendde`. Run `ddeharness onboard` or
+  `ddeharness compute prepare` again so the new image is pulled and the host
+  code snapshot is refreshed. A pinned `OPENDDE_HARNESS_COMPUTE_IMAGE` that
+  points at the `v1` image no longer matches the required environment.
+- Built-in folding uses one unified `opendde_v2.pt` checkpoint for antibody and
+  minibinder design. `ddeharness compute prepare --mode local` downloads and
+  verifies it from Hugging Face. The v1 checkpoints (`opendde_abag.pt`,
+  `opendde.pt`) are no longer used, and `--design-mode` is deprecated and
+  hidden. Explicit `fold.checkpoint_path` values must point to a compatible v2
+  checkpoint, because OpenDDE `v2.0.0` loads state dictionaries strictly.
+- The memory backend is now the embedded `protea` backend and is enabled by
+  default. The EverOS-based `longterm` backend and its local memory server are
+  removed. A configuration that still sets `memory.backend: "longterm"` starts
+  without long-term memory and logs a warning; set it to `"protea"` or rerun
+  `ddeharness onboard`. Existing EverOS memory is not migrated automatically.
+  Protea stores each project archive at `<workspace>/.protea/<project_id>/memory.mv2`.
+- Fold seeds rotate per search cycle by default (`fold.rotate_seeds: true`),
+  and terminal `post_refold` uses held-out seeds that do not overlap search
+  seeds. Scores from new runs are therefore not directly comparable with
+  fixed-seed runs from earlier releases. Set `fold.rotate_seeds: false` for
+  fixed-seed ablations.
+- The terminal refold parent pool now defaults to `2 * top_k`
+  (`post_refold_filter.pool_multiplier`) instead of `4 * top_k`, and the
+  PostFilter shortlist defaults to `max(80, min(top_k * 2, top_k + 80))`
+  candidates.
+
 ### Added
 
-- Compute image `aurekaresearch/opendde-harness:v2` (`cu128-torch271-opendde-v2`) with the pinned OpenDDE v2 RC codebase bundled at `/opt/opendde` on the CUDA 12.8 / Python 3.12 runtime.
-- Embedded Protea MV2 long-term memory backend (`opendde_harness.memory_engine.protea`) with automatic prebuilt `protea-mv2` wheel downloads from the public `FarmerTao/protea` GitHub Release on Linux x86-64 and Apple Silicon.
-- Anti-reward-hacking fold seed rotation (`fold.rotate_seeds`, enabled by default) and held-out terminal `post_refold` validation seeds (`fold.post_refold_seeds`) that update persistent GPU inference workers per batch without reloading model weights.
+- OpenDDE `v2.0.0` structure prediction in compute image
+  `aurekaresearch/opendde-harness:v2`, with automatic download and SHA256
+  verification of the unified `opendde_v2.pt` checkpoint. A compatible
+  `opendde_v2_co.pt` checkpoint can be selected with `fold.checkpoint_path`.
+- Embedded Protea project memory: memory runs inside the Harness process with
+  text, protein-sequence, and structure recall, interface clustering, and
+  evidence-audited extraction. Prebuilt `protea-mv2` wheels are installed from
+  PyPI on Linux x86-64, Linux aarch64, and Apple Silicon macOS. Onboarding step 2
+  prepares the memory assets: the text-embedding model (falling back to
+  ModelScope or `hf-mirror.com` when Hugging Face is unreachable) and the
+  MMseqs2 and Foldseek binaries used for sequence and structure recall. See the
+  [Protea setup guide](https://github.com/aurekaresearch/OpenDDE-Harness/blob/v0.0.6/opendde_harness/memory_engine/protea/README.md).
+- Anti-reward-hacking fold seeds: `fold.rotate_seeds` derives a new seed set
+  for each search cycle without reloading persistent GPU workers, and
+  `fold.post_refold_seeds` optionally sets the held-out terminal validation
+  seeds.
+- Standalone post-filter: `ddeharness protein-design post-filter --task-id
+  <task-id> --output selection.json` reruns only final selection on a finished
+  task's saved candidates, with optional `--top-k`, `--analysis`, and `--json`.
+  It does not refold candidates or modify the original task.
+- Terminal refold controls: `post_refold_filter.pool_multiplier`,
+  `mpnn_survivors_per_parent`, `include_parents`, `mpnn_temperature`, and
+  `shortlist_size`. See
+  [protein-design YAML](https://github.com/aurekaresearch/OpenDDE-Harness/blob/v0.0.6/docs/protein-design-yaml.md).
 
 ### Changed
 
-- Host runtime-code preparation (`ddeharness compute prepare`) fetches only LigandMPNN and PLIP while OpenDDE v2 loads from `/opt/opendde` inside the compute image.
-- Native Protea memory cycle recording runs as a single-flight background task drained safely before synchronous design and terminal selection, and terminal pose RMSD / structure persistence run with bounded concurrency.
+- `ddeharness compute prepare` fetches only LigandMPNN and PLIP for the host
+  code snapshot; OpenDDE code is loaded from the compute image.
+- The PostFilter shortlist ranks candidates with non-collapsed interfaces
+  (finite `ipTM >= 0.5` and `ipSAE >= 0.2`, when present) ahead of collapsed
+  interfaces, and refold parents are chosen with a sequence-diversity
+  preference.
+- Design-loop feedback is more compact: candidate scores, gate summaries, and
+  the five most frequent recurring issues. Full evidence stays in candidate
+  records.
+- Terminal refolding waits through the compute queue without a client deadline
+  and extends worker execution windows while new predictions are still being
+  published.
+- Memory cycle recording runs as a single background task that is drained
+  before design and terminal selection, and terminal pose RMSD and structure
+  persistence run with bounded concurrency.
+- The terminal UI uses pi-ai and pi-tui 1.7.0.
 
 ### Fixed
 
-- Fixed `fold.seeds: ["random"]` freezing on the first drawn seed due to predictor caching, and resolved symbolic seeds once across multi-GPU parallel fold shards.
-- Fixed inverse-folding retry oversampling, 1-based anchor/design-position consistency, SolubleMPNN `forced_residues` vs `omit_aas` handling, and cross-parent post-MPNN deduplication.
+- `fold.seeds: ["random"]` no longer reuses the first drawn seed because of
+  predictor caching, and symbolic seeds resolve once across multi-GPU fold
+  shards.
+- Inverse-folding retries no longer oversample, one-based anchor and design
+  positions are applied consistently, SolubleMPNN `forced_residues` and
+  `omit_aas` no longer conflict, and duplicate post-MPNN sequences from
+  different parents are removed.
+- `post_refold` and memory scaling are bounded, and post-filter and
+  `analyze_epitope` outputs are validated against stricter schemas.
+
+### Included changes
+
+- [#15 — feat: OpenDDE v2 and embedded Protea memory](https://github.com/aurekaresearch/OpenDDE-Harness/pull/15)
+- [#16 — fix: depend on protea-mv2 0.0.1 from PyPI](https://github.com/aurekaresearch/OpenDDE-Harness/pull/16)
+- [#17 — docs: clean up README](https://github.com/aurekaresearch/OpenDDE-Harness/pull/17)
 
 ## [0.0.5] - 2026-10-09
 
@@ -430,7 +521,8 @@ This is an early preview, and you may encounter bugs. Please
 [open an issue](https://github.com/aurekaresearch/OpenDDE-Harness/issues) with your
 feedback, reproduction steps, and `ddeharness doctor --json` output when relevant.
 
-[Unreleased]: https://github.com/aurekaresearch/OpenDDE-Harness/compare/v0.0.5...HEAD
+[Unreleased]: https://github.com/aurekaresearch/OpenDDE-Harness/compare/v0.0.6...HEAD
+[0.0.6]: https://github.com/aurekaresearch/OpenDDE-Harness/releases/tag/v0.0.6
 [0.0.5]: https://github.com/aurekaresearch/OpenDDE-Harness/releases/tag/v0.0.5
 [0.0.4]: https://github.com/aurekaresearch/OpenDDE-Harness/releases/tag/v0.0.4
 [0.0.3]: https://github.com/aurekaresearch/OpenDDE-Harness/releases/tag/v0.0.3

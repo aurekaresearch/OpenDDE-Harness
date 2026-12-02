@@ -167,8 +167,7 @@ Each root is resolved in the same order: the directory saved by onboarding, the 
 Options:
 
 - `--mode api`: prepare ESM2 650M and SolubleMPNN without OpenDDE weights/common data (the default without a configured folding mode).
-- `--mode local`: check the supplied v2 checkpoint and prepare common data for local inference.
-- Place the release candidate’s `opendde_v2.pt` in the checkpoint directory before running local preparation.
+- `--mode local`: also download and verify the unified OpenDDE v2 checkpoint (`opendde_v2.pt`) and common data for local inference.
 - `--download-workers 1`: download serially; supported range 1–4, default 2.
 - `--code-only` / `--assets-only`: prepare only the runtime code snapshot, or only the weights. Without either, both are prepared.
 
