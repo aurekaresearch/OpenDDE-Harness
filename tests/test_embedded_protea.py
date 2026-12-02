@@ -374,3 +374,57 @@ def test_protein_scope_bounds_hash_lists_while_preserving_source_cases_and_clust
     incremental = protein_scope([protein_scope(values[:70]), protein_scope(values[70:])])
     assert incremental == bound
     assert protein_scope(list(reversed(values))) == bound
+
+
+def test_text_embeddings_download_falls_back_to_hf_mirror_and_reuses_it(tmp_path, monkeypatch):
+    import hashlib
+
+    import httpx
+
+    from opendde_harness.cli import _download as dl
+    from opendde_harness.memory_engine.protea.memory.text_embeddings import TextEmbeddings
+
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("PROTEA_OFFLINE", raising=False)
+    monkeypatch.delenv("PROTEA_EMBEDDING_DIR", raising=False)
+
+    payloads = {
+        "config.json": b'{"hidden_size": 384}',
+        "model_optimized.onnx": b"onnx-bytes",
+        "tokenizer.json": b'{"version": "1.0"}',
+    }
+    monkeypatch.setattr(
+        TextEmbeddings,
+        "model_files",
+        {name: (len(body), hashlib.sha256(body).hexdigest()) for name, body in payloads.items()},
+    )
+
+    requested_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        if request.url.host == "huggingface.co":
+            raise httpx.ConnectError("Network is unreachable", request=request)
+        assert request.url.host == "hf-mirror.com"
+        name = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, content=payloads[name], headers={"Content-Length": str(len(payloads[name]))})
+
+    monkeypatch.setattr(dl, "new_client", lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+
+    assert not TextEmbeddings.is_ready(cache_dir=tmp_path)
+    target = TextEmbeddings.prepare(cache_dir=tmp_path)
+    assert target == (tmp_path / "bge-small-en-v1.5").resolve()
+    assert TextEmbeddings.is_ready(cache_dir=tmp_path)
+    # Only the first file probes huggingface.co; remaining files go straight to hf-mirror.com.
+    assert sum("huggingface.co" in url for url in requested_urls) == 1
+    assert sum("hf-mirror.com" in url for url in requested_urls) == len(payloads)
+
+
+def test_text_embeddings_download_prefers_explicit_hf_endpoint(monkeypatch):
+    from opendde_harness.memory_engine.protea.memory.text_embeddings import TextEmbeddings
+
+    monkeypatch.setenv("HF_ENDPOINT", "https://mirror.internal/hf/")
+    sources = TextEmbeddings._download_sources("config.json")
+    assert sources[0].startswith("https://mirror.internal/hf/Qdrant/bge-small-en-v1.5-onnx-Q/resolve/")
+    assert sources[1].startswith("https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/resolve/")

@@ -1,7 +1,7 @@
 [plugin]
 id = "protea"
 version = "0.5.0"
-display_name = "Portkey (Protea)"
+display_name = "Protea"
 opendde_harness = ">=0.1"
 bundled = true
 enabled_by_default = true

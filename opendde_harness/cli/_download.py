@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -91,6 +91,7 @@ def download_file(
     max_bytes: int | None = None,
     deadline_s: float = 7200,
     bar: Progress | None = None,
+    on_report: Callable[[str], None] | None = None,
 ) -> Path:
     """Stream the first working source into ``target``, resuming a partial file and verifying it.
 
@@ -129,7 +130,8 @@ def download_file(
                     reason = type(exc).__name__
                 failures.append(f"{url}: {reason}")
                 remaining = len(sources) - index - 1
-                report(f"Source failed ({reason}): {url}" + ("; trying the next source" if remaining else ""))
+                notify = report if on_report is None else on_report
+                notify(f"Source failed ({reason}): {url}" + ("; trying the next source" if remaining else ""))
                 existing = target.stat().st_size if target.is_file() else 0
     raise DownloadError(f"Every download source failed for {name}: " + "; ".join(failures))
 

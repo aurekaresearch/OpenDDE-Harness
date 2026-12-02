@@ -6,7 +6,7 @@ Protea runs inside the Harness process. It stores observations and extracted mem
 
 Install the [Harness from source](../../../README.md#run-this-branch-from-source). On Apple Silicon macOS and x86-64 Linux, `uv sync --locked` downloads a prebuilt `protea-mv2` wheel automatically. Other platforms build from the pinned Rust source and require a compatible build toolchain.
 
-The default memory backend is `protea`, displayed as **Portkey (Protea)**. The default project is `default`. To use a named project, merge these fields into your existing `~/.opendde_harness/config.json`:
+The default memory backend is `protea`, displayed as **Protea**. The default project is `default`. To use a named project, merge these fields into your existing `~/.opendde_harness/config.json`:
 
 ```json
 {

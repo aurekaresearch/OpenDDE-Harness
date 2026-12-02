@@ -1282,15 +1282,56 @@ def test_onboard_preserves_explicit_gpu_selection(wizard_run, monkeypatch, saved
 
 @pytest.mark.parametrize("skip,expected", [(False, "protea"), (True, "off")])
 def test_memory_onboarding_selects_the_native_backend(tmp_path, monkeypatch, skip, expected):
-    from opendde_harness.cli import onboard_commands as wizard
     from opendde_harness.config import loader
+    from opendde_harness.memory_engine.protea.memory.text_embeddings import TextEmbeddings
     from tests import _config
 
     path = tmp_path / "config.json"
     _config.write_config(path, {}, model="openai/gpt-5")
     monkeypatch.setattr(loader, "_current_config_path", path)
-    wizard._memory_step(skip=skip, non_interactive=True, warnings=[])
+    wizard = _quiet_wizard(monkeypatch)
+    monkeypatch.setattr(
+        wizard._choice, "row", lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected prompt"))
+    )
+    prepared: list[bool] = []
+    monkeypatch.setattr(TextEmbeddings, "is_ready", classmethod(lambda cls, **kw: False))
+    monkeypatch.setattr(
+        TextEmbeddings,
+        "prepare",
+        classmethod(lambda cls, **kw: prepared.append(True) or tmp_path / "bge-small-en-v1.5"),
+    )
+    warnings: list[str] = []
+    wizard._memory_step(skip=skip, non_interactive=False, warnings=warnings)
     assert json.loads(path.read_text())["memory"]["backend"] == expected
+    assert warnings == []
+    assert prepared == ([] if skip else [True])
+    output = wizard.console.file.getvalue()
+    assert "Portkey" not in output
+    if not skip:
+        assert "Memory: Protea" in output
+        assert "Embedding model ready" in output
+
+
+def test_memory_onboarding_warns_when_embedding_prepare_fails(tmp_path, monkeypatch):
+    from opendde_harness.config import loader
+    from opendde_harness.memory_engine.protea.memory.text_embeddings import TextEmbeddings
+    from tests import _config
+
+    path = tmp_path / "config.json"
+    _config.write_config(path, {}, model="openai/gpt-5")
+    monkeypatch.setattr(loader, "_current_config_path", path)
+    wizard = _quiet_wizard(monkeypatch)
+    monkeypatch.setattr(TextEmbeddings, "is_ready", classmethod(lambda cls, **kw: False))
+    monkeypatch.setattr(
+        TextEmbeddings,
+        "prepare",
+        classmethod(lambda cls, **kw: (_ for _ in ()).throw(RuntimeError("network unreachable"))),
+    )
+    warnings: list[str] = []
+    wizard._memory_step(skip=False, non_interactive=False, warnings=warnings)
+    assert warnings == ["Protea embedding model"]
+    output = wizard.console.file.getvalue()
+    assert "HF_ENDPOINT=https://hf-mirror.com" in output
 
 
 def _quiet_wizard(monkeypatch):

@@ -1174,20 +1174,73 @@ def _reconnect(provider: str, *, sign_in: bool) -> bool:
     return outcome is not _BACK
 
 
+def _prepare_memory_embedding(*, warnings: list[str]) -> None:
+    """Download and verify Protea's local embedding model using the shared HF mirror fallback."""
+    from rich.markup import escape
+
+    from opendde_harness.cli import _download
+    from opendde_harness.memory_engine.protea.memory.text_embeddings import TextEmbeddings
+
+    if TextEmbeddings.is_ready():
+        chrome.done(
+            console,
+            _t(
+                f"Embedding model ready ({TextEmbeddings.base_model})",
+                f"向量模型已就绪（{TextEmbeddings.base_model}）",
+            ),
+        )
+        return
+
+    chrome.caption(
+        console,
+        _t(
+            f"Preparing Protea embedding model ({TextEmbeddings.base_model}, ~67 MB; auto-falls back to HF_ENDPOINT / hf-mirror.com)…",
+            f"正在准备 Protea 向量模型（{TextEmbeddings.base_model}，约 67 MB；直连失败时自动回退到 HF_ENDPOINT / hf-mirror.com）…",
+        ),
+    )
+    previous_report = _download.report
+    _download.report = lambda text: chrome.caption(console, escape(text))
+    try:
+        TextEmbeddings.prepare(console=console)
+    except Exception as exc:  # noqa: BLE001 - onboarding keeps going and surfaces the warning
+        console.print(
+            _t(
+                f"  [warn]⚠ Failed to prepare Protea embedding model: {escape(str(exc))}[/warn]",
+                f"  [warn]⚠ Protea 向量模型准备失败：{escape(str(exc))}[/warn]",
+            )
+        )
+        chrome.hint(
+            console,
+            _t(
+                "Check network access, set HF_ENDPOINT=https://hf-mirror.com, or supply PROTEA_EMBEDDING_DIR, then re-run ddeharness onboard.",
+                "请检查网络、设置 HF_ENDPOINT=https://hf-mirror.com 或指定 PROTEA_EMBEDDING_DIR，然后重新运行 ddeharness onboard。",
+            ),
+        )
+        warnings.append(_t("Protea embedding model", "Protea 向量模型"))
+        return
+    finally:
+        _download.report = previous_report
+
+    chrome.done(
+        console,
+        _t(
+            f"Embedding model ready ({TextEmbeddings.base_model})",
+            f"向量模型已就绪（{TextEmbeddings.base_model}）",
+        ),
+    )
+
+
 def _memory_step(*, skip: bool, non_interactive: bool, warnings: list[str]) -> object:
     from opendde_harness.config.update import set_memory_backend
 
-    if not skip and not non_interactive:
-        enabled = _choice.row(
-            _t("Enable Portkey memory?", "启用 Portkey 记忆？"),
-            [(_t("Yes", "是"), True), (_t("No", "否"), False)],
-            default=True,
-        )
-        if enabled is None:
-            return _BACK
-        skip = not enabled
+    del non_interactive
+    _step_header(2, _t("Long-term memory", "长期记忆"))
     set_memory_backend("off" if skip else "protea")
-    console.print(_t("  Memory disabled.", "  记忆已关闭。") if skip else "  Memory: Portkey (Protea)")
+    if skip:
+        console.print(_t("  Memory disabled.", "  记忆已关闭。"))
+        return None
+    console.print("  Memory: Protea")
+    _prepare_memory_embedding(warnings=warnings)
     return None
 
 

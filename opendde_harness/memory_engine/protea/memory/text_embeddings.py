@@ -8,15 +8,19 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import logging
 import math
 import os
 import shutil
 import tempfile
 import threading
+from contextlib import nullcontext
 from importlib.metadata import version
 from pathlib import Path
 
 from opendde_harness.memory_engine.protea.storage.serialization import canonical
+
+logger = logging.getLogger(__name__)
 
 
 def vector_norm(vector):
@@ -41,6 +45,15 @@ class TextEmbeddings:
     base_model = "BAAI/bge-small-en-v1.5"
     model_name = base_model + "@utf8-400byte-mean-l2-v1"
     dimension = 384
+    hf_repo = "Qdrant/bge-small-en-v1.5-onnx-Q"
+    hf_revision = "aa8f8b060edb00e03bfdd08813a2949946c8ba55"
+    model_files: dict[str, tuple[int, str]] = {
+        "config.json": (706, "13582bcf2effc85b7bf3d3f5532e686bc1c9ce86bb009d10f0ec33cbe92299dd"),
+        "model_optimized.onnx": (66465124, "51f1bd0addd6e859e42c2c8021a5e5461385bb676a649f4b269aa445449f2431"),
+        "special_tokens_map.json": (695, "5d5b662e421ea9fac075174bb0688ee0d9431699900b90662acd44b2a350503a"),
+        "tokenizer.json": (711396, "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"),
+        "tokenizer_config.json": (1242, "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53"),
+    }
 
     def __init__(self, *, cache_dir=None, model_dir=None):
         self.cache_dir = cache_dir
@@ -62,23 +75,113 @@ class TextEmbeddings:
             self.model_name = self.model_name + "@" + fingerprint
 
     @classmethod
-    def _download(cls, cache):
-        from fastembed.text.onnx_embedding import OnnxTextEmbedding
-
-        offline = any(os.getenv(k, "").lower() in {"1", "true", "yes"} for k in ("HF_HUB_OFFLINE", "PROTEA_OFFLINE"))
-        return OnnxTextEmbedding.download_model(
-            OnnxTextEmbedding._get_model_description(cls.base_model),
-            str(cache / "downloads"),
-            local_files_only=offline,
-        )
-
-    @classmethod
-    def _provision(cls, cache_dir):
-        cache = (
+    def cache_root(cls, cache_dir=None) -> Path:
+        return (
             Path(cache_dir or os.getenv("PROTEA_EMBEDDING_CACHE") or Path.home() / ".cache" / "protea" / "embeddings")
             .expanduser()
             .resolve()
         )
+
+    @classmethod
+    def is_ready(cls, *, cache_dir=None, model_dir=None) -> bool:
+        target = (
+            model_dir or os.environ.get("PROTEA_EMBEDDING_DIR") or (cls.cache_root(cache_dir) / "bge-small-en-v1.5")
+        )
+        resolved = Path(target).expanduser().resolve()
+        if not (resolved / "manifest.json").is_file():
+            return False
+        try:
+            cls(cache_dir=cache_dir, model_dir=resolved)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    @classmethod
+    def prepare(cls, *, cache_dir=None, model_dir=None, console=None) -> Path:
+        explicit = model_dir or os.environ.get("PROTEA_EMBEDDING_DIR")
+        target = Path(explicit).expanduser().resolve() if explicit else cls._provision(cache_dir, console=console)
+        return cls(cache_dir=cache_dir, model_dir=target).model_dir
+
+    @classmethod
+    def _has_verified_files(cls, directory: Path) -> bool:
+        for name, (size, sha256) in cls.model_files.items():
+            path = directory / name
+            if not path.is_file() or path.stat().st_size != size:
+                return False
+            if hashlib.sha256(path.read_bytes()).hexdigest() != sha256:
+                return False
+        return True
+
+    @classmethod
+    def _download_sources(cls, name: str, *, prefer_mirror: bool = False) -> list[str]:
+        from opendde_harness.cli._download import HF_ORIGIN, with_mirrors
+
+        url = f"{HF_ORIGIN}/{cls.hf_repo}/resolve/{cls.hf_revision}/{name}"
+        sources = with_mirrors([url])
+        if len(sources) > 1 and (prefer_mirror or os.environ.get("HF_ENDPOINT")):
+            return [*sources[1:], sources[0]]
+        return sources
+
+    @classmethod
+    def _download(cls, cache, *, console=None, bar=None):
+        offline = any(os.getenv(k, "").lower() in {"1", "true", "yes"} for k in ("HF_HUB_OFFLINE", "PROTEA_OFFLINE"))
+        staging = Path(cache) / "downloads" / cls.hf_revision
+        if offline:
+            if cls._has_verified_files(staging):
+                return staging
+            from fastembed.text.onnx_embedding import OnnxTextEmbedding
+
+            return OnnxTextEmbedding.download_model(
+                OnnxTextEmbedding._get_model_description(cls.base_model),
+                str(Path(cache) / "downloads"),
+                local_files_only=True,
+            )
+
+        from rich.console import Console
+
+        from opendde_harness.cli import _download as dl
+
+        staging.mkdir(parents=True, exist_ok=True)
+        quiet = console is None and bar is None
+        active_console = Console(quiet=True) if quiet else (console or Console())
+        owned = dl.progress(active_console) if bar is None else nullcontext(bar)
+        prefer_mirror = False
+        base_report = logger.warning if quiet else dl.report
+
+        def on_report(text: str) -> None:
+            nonlocal prefer_mirror
+            if dl.HF_ORIGIN in text:
+                prefer_mirror = True
+            base_report(text)
+
+        with owned as active_bar:
+            for name, (size, sha256) in sorted(cls.model_files.items()):
+                destination = staging / name
+                if (
+                    destination.is_file()
+                    and destination.stat().st_size == size
+                    and hashlib.sha256(destination.read_bytes()).hexdigest() == sha256
+                ):
+                    continue
+                partial = staging / f".{name}.{sha256[:12]}.part"
+                if partial.is_symlink():
+                    raise ValueError(f"Refusing a symlinked partial download: {partial}")
+                dl.download_file(
+                    cls._download_sources(name, prefer_mirror=prefer_mirror),
+                    partial,
+                    sha256=sha256,
+                    size=size,
+                    description=f"{cls.base_model}/{name}",
+                    console=active_console,
+                    bar=active_bar,
+                    on_report=on_report,
+                )
+                partial.replace(destination)
+        return staging
+
+    @classmethod
+    def _provision(cls, cache_dir, *, console=None, bar=None):
+        cache = cls.cache_root(cache_dir)
         cache.mkdir(parents=True, exist_ok=True)
         target = cache / "bge-small-en-v1.5"
         with (cache / ".install.lock").open("a") as lock:
@@ -86,11 +189,17 @@ class TextEmbeddings:
             if target.exists():
                 return target  # Constructor verifies every file; never replace a corrupt pinned model.
             try:
-                source = cls._download(cache)
+                source = (
+                    cls._download(cache)
+                    if console is None and bar is None
+                    else cls._download(cache, console=console, bar=bar)
+                )
                 with tempfile.TemporaryDirectory(dir=cache, prefix=".install-") as temporary:
                     staged = Path(temporary) / "model"
                     shutil.copytree(
-                        source, staged, ignore=shutil.ignore_patterns(".cache", ".git", "*.lock", "manifest.json")
+                        source,
+                        staged,
+                        ignore=shutil.ignore_patterns(".cache", ".git", "*.lock", "manifest.json", "*.part"),
                     )
                     files = {
                         str(p.relative_to(staged)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -105,8 +214,8 @@ class TextEmbeddings:
                     staged.rename(target)
             except Exception as exc:
                 raise RuntimeError(
-                    "Embedding model setup failed. Check network/cache permissions or supply a verified "
-                    "PROTEA_EMBEDDING_DIR. For offline use, populate the cache first."
+                    "Embedding model setup failed. Check network, HF_ENDPOINT, or cache permissions, or supply a "
+                    "verified PROTEA_EMBEDDING_DIR. For offline use, populate the cache first."
                 ) from exc
         return target
 
