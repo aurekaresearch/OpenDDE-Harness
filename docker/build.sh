@@ -50,11 +50,13 @@ opendde_context=""
 foldmason_context=""
 tmp_dirs=()
 cleanup() {
-    for dir in "${tmp_dirs[@]}"; do
-        if [[ -n "$dir" && -d "$dir" ]]; then
-            rm -rf "$dir"
-        fi
-    done
+    if [[ ${#tmp_dirs[@]} -gt 0 ]]; then
+        for dir in "${tmp_dirs[@]}"; do
+            if [[ -n "$dir" && -d "$dir" ]]; then
+                rm -rf "$dir"
+            fi
+        done
+    fi
 }
 trap cleanup EXIT
 if [[ -n "${OPENDDE_SOURCE_DIR:-}" ]]; then

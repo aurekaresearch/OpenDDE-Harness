@@ -353,6 +353,8 @@ describe('what a launched UI persists', () => {
     }
 
     const server = createServer(connection => {
+      // Peer disconnects during teardown can emit ECONNRESET on macOS.
+      connection.on('error', () => {})
       let buffer = ''
 
       connection.on('data', chunk => {
