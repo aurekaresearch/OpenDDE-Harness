@@ -406,7 +406,7 @@ def test_text_embeddings_download_falls_back_to_hf_mirror_and_reuses_it(tmp_path
         requested_urls.append(str(request.url))
         if request.url.host == "huggingface.co":
             raise httpx.ConnectError("Network is unreachable", request=request)
-        assert request.url.host == "hf-mirror.com"
+        assert request.url.host == "www.modelscope.cn"
         name = request.url.path.rsplit("/", 1)[-1]
         return httpx.Response(200, content=payloads[name], headers={"Content-Length": str(len(payloads[name]))})
 
@@ -416,9 +416,9 @@ def test_text_embeddings_download_falls_back_to_hf_mirror_and_reuses_it(tmp_path
     target = TextEmbeddings.prepare(cache_dir=tmp_path)
     assert target == (tmp_path / "bge-small-en-v1.5").resolve()
     assert TextEmbeddings.is_ready(cache_dir=tmp_path)
-    # Only the first file probes huggingface.co; remaining files go straight to hf-mirror.com.
+    # Only the first file probes huggingface.co; remaining files go straight to ModelScope domestic mirror.
     assert sum("huggingface.co" in url for url in requested_urls) == 1
-    assert sum("hf-mirror.com" in url for url in requested_urls) == len(payloads)
+    assert sum("www.modelscope.cn" in url for url in requested_urls) == len(payloads)
 
 
 def test_text_embeddings_download_prefers_explicit_hf_endpoint(monkeypatch):
@@ -427,4 +427,91 @@ def test_text_embeddings_download_prefers_explicit_hf_endpoint(monkeypatch):
     monkeypatch.setenv("HF_ENDPOINT", "https://mirror.internal/hf/")
     sources = TextEmbeddings._download_sources("config.json")
     assert sources[0].startswith("https://mirror.internal/hf/Qdrant/bge-small-en-v1.5-onnx-Q/resolve/")
-    assert sources[1].startswith("https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/resolve/")
+    assert sources[1].startswith("https://www.modelscope.cn/models/Qdrant/bge-small-en-v1.5-onnx-Q/resolve/")
+    assert sources[2].startswith("https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/resolve/")
+
+
+def test_bio_tool_prepare_extracts_verifies_and_resolves_from_cache(tmp_path, monkeypatch):
+    import io
+    import tarfile
+
+    import httpx
+
+    from opendde_harness.cli import _download as dl
+    from opendde_harness.memory_engine.protea import core
+    from opendde_harness.memory_engine.protea.retrieval import binaries
+
+    monkeypatch.setenv("PROTEA_BIN_CACHE", str(tmp_path))
+    monkeypatch.delenv("PROTEA_MMSEQS", raising=False)
+    monkeypatch.delenv("PROTEA_FOLDSEEK", raising=False)
+    monkeypatch.delenv("PROTEA_OFFLINE", raising=False)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setattr(binaries.shutil, "which", lambda cmd: cmd if binaries.Path(cmd).is_file() else None)
+
+    def make_tar(member_path: str, script: str) -> bytes:
+        buf = io.BytesIO()
+        data = script.encode("utf-8")
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            info = tarfile.TarInfo(member_path)
+            info.size = len(data)
+            info.mode = 0o755
+            tar.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+    archives = {
+        "mmseqs": make_tar("mmseqs/bin/mmseqs", "#!/bin/sh\necho mmseqs-test-1.0\n"),
+        "foldseek": make_tar("foldseek/bin/foldseek", "#!/bin/sh\necho easy-interfacesearch usage\n"),
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = "foldseek" if "foldseek" in request.url.path else "mmseqs"
+        body = archives[key]
+        return httpx.Response(200, content=body, headers={"Content-Length": str(len(body))})
+
+    monkeypatch.setattr(dl, "new_client", lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+
+    for name in ("mmseqs", "foldseek"):
+        ok, _, _ = binaries.probe_tool(name, cache_dir=tmp_path)
+        assert not ok
+        installed = binaries.prepare_tool(name, cache_dir=tmp_path)
+        assert installed == (tmp_path / name).resolve()
+        ok, resolved, reason = binaries.probe_tool(name, cache_dir=tmp_path)
+        assert ok and resolved == str(installed) and reason is None
+
+    assert core._resolve_tool("PROTEA_MMSEQS", "mmseqs") == str((tmp_path / "mmseqs").resolve())
+    assert core._resolve_tool("PROTEA_FOLDSEEK", "foldseek") == str((tmp_path / "foldseek").resolve())
+
+
+def test_doctor_reports_memory_embedding_and_bio_tools(tmp_path, monkeypatch):
+    import io
+
+    from rich.console import Console
+
+    from opendde_harness.memory_engine.protea.memory.text_embeddings import TextEmbeddings
+    from opendde_harness.memory_engine.protea.retrieval import binaries
+    from opendde_harness.plugin.memory.protea.doctor import probe_memory, render_memory
+
+    monkeypatch.setattr(TextEmbeddings, "is_ready", classmethod(lambda cls, **kw: False))
+    monkeypatch.setattr(
+        binaries,
+        "probe_tool",
+        lambda name, **kw: (True, f"/opt/bin/{name}", None) if name == "mmseqs" else (False, None, "not found"),
+    )
+    info = probe_memory(
+        SimpleNamespace(
+            workspace_path=tmp_path,
+            memory=SimpleNamespace(backend="protea"),
+            plugins=SimpleNamespace(config={"protea": {}}),
+        )
+    )
+    assert not info.broken
+    assert info.embedding_ready is False
+    assert info.mmseqs_path == "/opt/bin/mmseqs"
+    assert info.foldseek_path is None and info.foldseek_error == "not found"
+
+    buf = io.StringIO()
+    render_memory(Console(file=buf, force_terminal=False, width=160), info)
+    rendered = buf.getvalue()
+    assert "Embeddings: missing (run ddeharness onboard)" in rendered
+    assert "MMseqs2:    /opt/bin/mmseqs" in rendered
+    assert "Foldseek:   not found (run ddeharness onboard)" in rendered

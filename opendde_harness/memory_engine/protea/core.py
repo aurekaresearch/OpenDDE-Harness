@@ -38,7 +38,13 @@ def _serialized(lock_name):
 def _resolve_tool(env_var: str, name: str) -> str:
     if configured := os.environ.get(env_var):
         return configured
-    for candidate in (Path(__file__).resolve().parent / "_bin" / name, Path(sys.executable).parent / name):
+    from .retrieval.binaries import bin_cache_dir
+
+    for candidate in (
+        Path(__file__).resolve().parent / "_bin" / name,
+        Path(sys.executable).parent / name,
+        bin_cache_dir() / name,
+    ):
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return name

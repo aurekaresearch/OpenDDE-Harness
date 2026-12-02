@@ -47,6 +47,8 @@ class TextEmbeddings:
     dimension = 384
     hf_repo = "Qdrant/bge-small-en-v1.5-onnx-Q"
     hf_revision = "aa8f8b060edb00e03bfdd08813a2949946c8ba55"
+    modelscope_origin = "https://www.modelscope.cn"
+    modelscope_revision = "3c06990b9e48f8ccf50f65db33954d506a432b1d"
     model_files: dict[str, tuple[int, str]] = {
         "config.json": (706, "13582bcf2effc85b7bf3d3f5532e686bc1c9ce86bb009d10f0ec33cbe92299dd"),
         "model_optimized.onnx": (66465124, "51f1bd0addd6e859e42c2c8021a5e5461385bb676a649f4b269aa445449f2431"),
@@ -116,11 +118,17 @@ class TextEmbeddings:
     def _download_sources(cls, name: str, *, prefer_mirror: bool = False) -> list[str]:
         from opendde_harness.cli._download import HF_ORIGIN, with_mirrors
 
-        url = f"{HF_ORIGIN}/{cls.hf_repo}/resolve/{cls.hf_revision}/{name}"
-        sources = with_mirrors([url])
-        if len(sources) > 1 and (prefer_mirror or os.environ.get("HF_ENDPOINT")):
-            return [*sources[1:], sources[0]]
-        return sources
+        hf_url = f"{HF_ORIGIN}/{cls.hf_repo}/resolve/{cls.hf_revision}/{name}"
+        ms_url = f"{cls.modelscope_origin}/models/{cls.hf_repo}/resolve/{cls.modelscope_revision}/{name}"
+        hf_candidates = with_mirrors([hf_url])
+        if os.environ.get("HF_ENDPOINT"):
+            ordered = [*hf_candidates[1:], ms_url, hf_candidates[0]]
+        elif prefer_mirror:
+            # ModelScope serves LFS blobs from domestic China CDN without redirecting to overseas XetHub.
+            ordered = [ms_url, *hf_candidates[1:], hf_candidates[0]]
+        else:
+            ordered = [hf_candidates[0], ms_url, *hf_candidates[1:]]
+        return list(dict.fromkeys(ordered))
 
     @classmethod
     def _download(cls, cache, *, console=None, bar=None):
@@ -215,7 +223,7 @@ class TextEmbeddings:
             except Exception as exc:
                 raise RuntimeError(
                     "Embedding model setup failed. Check network, HF_ENDPOINT, or cache permissions, or supply a "
-                    "verified PROTEA_EMBEDDING_DIR. For offline use, populate the cache first."
+                    f"verified PROTEA_EMBEDDING_DIR. For offline use, populate the cache first. ({exc})"
                 ) from exc
         return target
 
