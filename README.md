@@ -50,7 +50,7 @@ No environment activation is needed.
 
 ### Run this branch from source
 
-From the repository root, install the locked dependencies (including prebuilt `protea-mv2` wheels fetched automatically from the public [`FarmerTao/protea`](https://github.com/FarmerTao/protea/releases) GitHub Release on Linux x86-64 and Apple Silicon) and check the client.
+From the repository root, install the locked dependencies (including prebuilt `protea-mv2` wheels on Linux x86-64 and Apple Silicon) and check the client.
 
 ```bash
 uv sync --locked --python 3.12
