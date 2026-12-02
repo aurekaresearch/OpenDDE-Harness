@@ -7,7 +7,8 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_LINK_MODE=copy \
     PATH=/opt/runtime/bin:${PATH} \
-    PYTHONPATH=/workspace:/workspace/external/opendde:/workspace/external/plip \
+    PYTHONPATH=/workspace:/opt/opendde:/workspace/external/plip \
+    STRUCTPRED_OPENDDE_CODE_DIR=/opt/opendde \
     PLIP_COMMAND=/usr/local/bin/plipcmd.py
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -22,15 +23,29 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=uv-bin /uv /usr/local/bin/uv
 
+# Empty fallback contexts overridden by `--build-context` in docker/build.sh when local sources are supplied.
+FROM scratch AS foldmason-src
+FROM scratch AS opendde-src
+
 FROM build-base AS foldmason-build
 RUN apt-get update && apt-get install -y --no-install-recommends cargo rustc \
     && rm -rf /var/lib/apt/lists/*
 ARG FOLDMASON_REV
-RUN [[ "$FOLDMASON_REV" =~ ^[0-9a-f]{40}$ ]] \
+RUN --mount=type=bind,from=foldmason-src,target=/mnt/foldmason-src \
+    [[ "$FOLDMASON_REV" =~ ^[0-9a-f]{40}$ ]] \
     && mkdir -p /opt/foldmason \
-    && curl --retry 3 --connect-timeout 30 --max-time 1800 -fsSL "https://api.github.com/repos/steineggerlab/foldmason/tarball/$FOLDMASON_REV" | tar xz --strip-components=1 -C /opt/foldmason \
+    && if [ -f /mnt/foldmason-src/CMakeLists.txt ]; then \
+        cp -a /mnt/foldmason-src/. /opt/foldmason/; \
+    elif [ -n "$(find /mnt/foldmason-src -mindepth 2 -maxdepth 2 -name CMakeLists.txt 2>/dev/null | head -n 1)" ]; then \
+        src_root="$(dirname "$(find /mnt/foldmason-src -mindepth 2 -maxdepth 2 -name CMakeLists.txt | head -n 1)")"; \
+        cp -a "$src_root/." /opt/foldmason/; \
+    else \
+        curl --http1.1 --retry 5 --retry-all-errors --connect-timeout 30 --max-time 1800 -fsSL -o /tmp/foldmason.tar.gz "https://codeload.github.com/steineggerlab/foldmason/tar.gz/$FOLDMASON_REV" \
+        && tar xzf /tmp/foldmason.tar.gz --strip-components=1 -C /opt/foldmason \
+        && rm -f /tmp/foldmason.tar.gz; \
+    fi \
     && cmake -S /opt/foldmason -B /opt/foldmason/build -DCMAKE_BUILD_TYPE=Release -DHAVE_AVX2=1 -DVERSION_OVERRIDE="$FOLDMASON_REV" \
-    && cmake --build /opt/foldmason/build --parallel 2
+    && cmake --build /opt/foldmason/build --parallel 4
 
 FROM build-base AS compute-build
 RUN python3 -m venv /opt/runtime
@@ -50,15 +65,38 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && uv pip check --python /opt/runtime/bin/python \
     && uv pip freeze --python /opt/runtime/bin/python > /opt/runtime-packages.txt
 
+FROM build-base AS opendde-stage
+ARG OPENDDE_REV
+ARG OPENDDE_SOURCE_URL=""
+RUN --mount=type=bind,from=opendde-src,target=/mnt/opendde-src \
+    [[ "$OPENDDE_REV" =~ ^[0-9a-f]{40}$ ]] \
+    && mkdir -p /opt/opendde \
+    && if [ -f /mnt/opendde-src/runner/inference.py ]; then \
+        cp -a /mnt/opendde-src/. /opt/opendde/; \
+    elif [ -f /mnt/opendde-src/OpenDDE/runner/inference.py ]; then \
+        cp -a /mnt/opendde-src/OpenDDE/. /opt/opendde/; \
+    else \
+        url="${OPENDDE_SOURCE_URL:-https://codeload.github.com/aurekaresearch/OpenDDE/tar.gz/$OPENDDE_REV}"; \
+        curl --http1.1 --retry 5 --retry-all-errors --connect-timeout 30 --max-time 600 -fsSL -o /tmp/opendde.tar.gz "$url" \
+        && tar xzf /tmp/opendde.tar.gz --strip-components=1 -C /opt/opendde \
+        && rm -f /tmp/opendde.tar.gz; \
+    fi \
+    && rm -rf /opt/opendde/.git /opt/opendde/output \
+    && find /opt/opendde \( -name '__pycache__' -o -name '*.pyc' \) -prune -exec rm -rf {} + \
+    && test -f /opt/opendde/runner/inference.py \
+    && printf '%s\n' "$OPENDDE_REV" > /opt/opendde/.opendde-revision
+
 FROM runtime-base AS release
 WORKDIR /workspace
 COPY --from=compute-build /opt/runtime /opt/runtime
 COPY --from=compute-build /opt/runtime-packages.txt /opt/runtime-packages.txt
+COPY --from=opendde-stage /opt/opendde /opt/opendde
 COPY --from=foldmason-build /opt/foldmason/build/src/foldmason /usr/local/bin/foldmason
 COPY --from=foldmason-build /opt/foldmason/LICENSE.md /opt/licenses/FoldMason-LICENSE.md
 COPY docker/environment.json /opt/compute-environment.json
 RUN printf '%s\n' '#!/bin/sh' \
-    'PYTHONPATH=/workspace/external/plip exec /usr/bin/python3 /workspace/external/plip/plip/plipcmd.py "$@"' \
+    'plip_root="${OPENDDE_HARNESS_PROJECT_ROOT:-/workspace}/external/plip"' \
+    'PYTHONPATH="$plip_root" exec /usr/bin/python3 "$plip_root/plip/plipcmd.py" "$@"' \
     > /usr/local/bin/plipcmd.py && chmod +x /usr/local/bin/plipcmd.py \
     && dpkg-query -W > /opt/system-packages.txt
 ARG ENVIRONMENT_ID

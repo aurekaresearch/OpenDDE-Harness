@@ -73,14 +73,8 @@ export function classify(event: WireEvent, contextWindow: number, cause?: unknow
     : { ...event, overflow, retryable }
 }
 
-/**
- * pi's retry policy for one request, from the budget the caller sent.
- *
- * `maxAgentDelayMs` is the cap pi applies to the doubling backoff. pi-ai 0.85
- * ignores the field and a later one reads it; sending it now is what makes the
- * upgrade a version bump rather than an edit here.
- */
-export function retryPolicy(retry: StreamParams['retry']): RetryPolicy & { maxAgentDelayMs: number } {
+/** Apply the caller's retry budget with a one-minute ceiling per delay. */
+export function retryPolicy(retry: StreamParams['retry']): RetryPolicy {
   const maxRetries = retry?.maxRetries ?? 0
   return { baseDelayMs: 2000, enabled: maxRetries > 0, maxAgentDelayMs: 60_000, maxRetries }
 }

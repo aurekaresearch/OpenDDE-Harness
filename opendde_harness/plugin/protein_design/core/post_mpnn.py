@@ -16,6 +16,12 @@ async def prepare_post_mpnn(
     compute, parents: list[Candidate], config: WorkflowConfig, task_id: str, stop_event: asyncio.Event
 ) -> list[Candidate]:
     children = []
+    global_seen: set[tuple[tuple[str, str], ...]] = set()
+    survivors_per_parent = config.post_refold_mpnn_survivors_per_parent
+    include_parents = config.post_refold_include_parents
+    mpnn_parameters = (
+        {"temperature": config.post_refold_mpnn_temperature} if config.post_refold_mpnn_temperature is not None else {}
+    )
     for parent in parents:
         if stop_event.is_set():
             raise RuntimeError("Task stopped during post-MPNN")
@@ -27,6 +33,30 @@ async def prepare_post_mpnn(
                 chains = {next(iter(config.binder_chains)): parent.sequence}
             if not chains or set(chains) != set(config.binder_chains):
                 raise ValueError("Parent binder chains do not match the configured chains")
+            if include_parents:
+                parent_fp = tuple(sorted(chains.items()))
+                if parent_fp not in global_seen:
+                    global_seen.add(parent_fp)
+                    children.append(
+                        Candidate(
+                            candidate_id=parent.candidate_id,
+                            sequence="".join(chains[c] for c in chains),
+                            structure_path=parent.structure_path,
+                            metadata={
+                                **{k: v for k, v in parent.metadata.items() if k not in {"post_refold_error"}},
+                                "chains": dict(chains),
+                                "parent_id": parent.candidate_id,
+                                "design_type": config.design_type,
+                                "post_mpnn_selected": True,
+                                "post_refold_success": False,
+                                "is_parent_baseline": True,
+                                "mpnn_rank": 0,
+                                "pre_refold_structure_path": parent.structure_path,
+                            },
+                        )
+                    )
+            if survivors_per_parent == 0:
+                continue
             positions = {
                 chain: sorted(set(config.mutable_positions.get(chain, [])) - set(config.fixed_residues.get(chain, [])))
                 for chain in chains
@@ -41,6 +71,7 @@ async def prepare_post_mpnn(
                     parent_chains=chains,
                     mutable_positions=[f"{c}:{p}" for c, ps in positions.items() for p in ps],
                     num_sequences=MPNN_SAMPLE_COUNT,
+                    parameters=mpnn_parameters,
                     placement=config.placement,
                 )
             )
@@ -68,12 +99,15 @@ async def prepare_post_mpnn(
                     continue
                 if math.isfinite(score):
                     ranked.append((score, index, proposed, sample.get("metadata") or {}))
+            if not ranked:
+                raise ValueError("No distinct valid SolubleMPNN sequences for this parent")
             selected, seen = [], set()
             for score, index, proposed, metadata in sorted(ranked, key=lambda item: (item[0], item[1])):
                 fingerprint = tuple(sorted(proposed.items()))
-                if fingerprint in seen:
+                if fingerprint in seen or fingerprint in global_seen:
                     continue
                 seen.add(fingerprint)
+                global_seen.add(fingerprint)
                 selected.append(
                     Candidate(
                         candidate_id=f"{parent.candidate_id}__mpnn_{index:02d}",
@@ -97,12 +131,12 @@ async def prepare_post_mpnn(
                         },
                     )
                 )
-                if len(selected) == MPNN_SURVIVORS_PER_PARENT:
+                if len(selected) == survivors_per_parent:
                     break
             if not selected:
-                raise ValueError("No distinct valid SolubleMPNN sequences for this parent")
-            if len(selected) < MPNN_SURVIVORS_PER_PARENT:
-                shortfall = f"only {len(selected)} of {MPNN_SURVIVORS_PER_PARENT} distinct valid SolubleMPNN sequences"
+                continue
+            if len(selected) < survivors_per_parent:
+                shortfall = f"only {len(selected)} of {survivors_per_parent} distinct valid SolubleMPNN sequences"
                 for child in selected:
                     child.metadata["post_mpnn_shortfall"] = shortfall
             children.extend(selected)

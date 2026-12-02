@@ -431,10 +431,10 @@ describe('settling the palette before the first paint', () => {
 
     return {
       asked,
-      queryTerminalBackgroundColor: async ({ timeoutMs }: { timeoutMs: number }) => {
+      queryTerminalColors: async ({ timeoutMs }: { timeoutMs: number }) => {
         asked.push(timeoutMs)
 
-        return background
+        return { background }
       }
     }
   }
@@ -484,6 +484,7 @@ describe('settling the palette before the first paint', () => {
     // The reply as a terminal sends it, through the input path pi parses.
     await new Promise(resolve => setTimeout(resolve, 5))
     terminal.onInput?.(`${ESC}]11;rgb:ffff/ffff/ffff${BEL}`)
+    terminal.onInput?.(`${ESC}[?1;2c`)
 
     expect(await settled).toBe(true)
     expect(theme.scheme).toBe('light')
@@ -514,6 +515,7 @@ describe('settling the palette before the first paint', () => {
 
     await new Promise(resolve => setTimeout(resolve, 40))
     terminal.onInput?.(`${ESC}]11;rgb:ffff/ffff/ffff${BEL}`)
+    terminal.onInput?.(`${ESC}[?1;2c`)
     await new Promise(resolve => setTimeout(resolve, 5))
 
     // Late, so what is on screen has to be repainted rather than painted.
@@ -523,10 +525,7 @@ describe('settling the palette before the first paint', () => {
   })
 
   it('asks again when a reply is shaped like an answer but carries no color', async () => {
-    // pi settles the pending query on any reply it recognizes as an OSC 11
-    // response, including one whose color it cannot parse. That consumes the
-    // question without answering it, and is indistinguishable from silence
-    // unless the question is put again.
+    // DA1 completes each report, even when the OSC 11 color was malformed.
     const terminal = new FakeTerminal(80, 24)
     const tui = new TuiMainScreen(terminal)
     const theme = createTheme({}, 3)
@@ -537,8 +536,10 @@ describe('settling the palette before the first paint', () => {
 
     await new Promise(resolve => setTimeout(resolve, 5))
     terminal.onInput?.(`${ESC}]11;rgb:zzzz/zzzz/zzzz${BEL}`)
+    terminal.onInput?.(`${ESC}[?1;2c`)
     await new Promise(resolve => setTimeout(resolve, 5))
     terminal.onInput?.(`${ESC}]11;rgb:ffff/ffff/ffff${BEL}`)
+    terminal.onInput?.(`${ESC}[?1;2c`)
 
     expect(await settled).toBe(true)
     expect(theme.scheme).toBe('light')
@@ -550,7 +551,7 @@ describe('settling the palette before the first paint', () => {
 
     await expect(
       settleScheme(theme, {
-        queryTerminalBackgroundColor: async () => {
+        queryTerminalColors: async () => {
           throw new Error('no tty')
         }
       })

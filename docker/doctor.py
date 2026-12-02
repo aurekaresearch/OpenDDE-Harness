@@ -36,6 +36,13 @@ if args.environment:
     revision = subprocess.check_output([executable, "version"], text=True, timeout=60).strip() if executable else ""
     if revision != spec["foldmason_revision"]:
         raise SystemExit("FoldMason version does not match the environment contract")
+    expected_opendde = spec.get("opendde_revision")
+    if expected_opendde:
+        opendde_dir = Path("/opt/opendde")
+        rev_file = opendde_dir / ".opendde-revision"
+        actual_opendde = rev_file.read_text().strip() if rev_file.is_file() else ""
+        if not (opendde_dir / "runner/inference.py").is_file() or actual_opendde != expected_opendde:
+            raise SystemExit("Bundled OpenDDE revision does not match the environment contract")
     print(f"Environment contract verified: {spec['id']}: {digest}")
 
 for name in ("pyrosetta", "pyright"):
@@ -52,10 +59,12 @@ for name in (
     importlib.import_module(name)
     print(f"Import OK: {name}")
 
-source_modules = (
+opendde_modules = (
     "opendde",
     "runner.inference",
     "runner.msa_search",
+)
+mounted_modules = (
     "external.ligandmpnn.model_utils",
     "external.ligandmpnn.data_utils",
     "opendde_harness.plugin.protein_design.servers.api",
@@ -66,13 +75,21 @@ source_modules = (
     "opendde_harness.plugin.protein_design.servers.backends.lineage_analysis",
     "opendde_harness.plugin.protein_design.servers.backends.plip_runner",
 )
+opendde_root = Path(os.environ.get("STRUCTPRED_OPENDDE_CODE_DIR", "/opt/opendde")).resolve()
+for name in opendde_modules:
+    module = importlib.import_module(name)
+    location = Path(module.__file__).resolve()
+    if not location.is_relative_to(opendde_root):
+        raise SystemExit(f"OpenDDE module loaded outside {opendde_root}: {name}: {location}")
+    print(f"OpenDDE import OK: {name}: {location}")
+
 if args.dependencies_only:
-    for name in ("opendde_harness", "opendde", "runner", "external", "plip"):
+    for name in ("opendde_harness", "external", "plip"):
         if importlib.util.find_spec(name) is not None:
             raise SystemExit(f"Project source must be mounted, not installed in the image: {name}")
 else:
     root = Path(os.environ.get("OPENDDE_HARNESS_PROJECT_ROOT", "/workspace")).resolve()
-    for name in source_modules:
+    for name in mounted_modules:
         module = importlib.import_module(name)
         location = Path(module.__file__).resolve()
         if not location.is_relative_to(root):

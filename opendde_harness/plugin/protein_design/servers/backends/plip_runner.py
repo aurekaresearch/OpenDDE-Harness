@@ -13,7 +13,6 @@ output path per line in the same order as the input structures.
 
 import argparse
 import concurrent.futures as cf
-import os
 import shutil
 import subprocess
 import sys
@@ -21,6 +20,8 @@ import tempfile
 import traceback
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
+
+from opendde_harness.plugin.protein_design.servers.backends.plip_command import resolve_plip_command
 
 try:
     import biotite.structure.io as bsio
@@ -101,6 +102,7 @@ def analyze_structure(
     binder_chain: Optional[str | Iterable[str]] = None,
     timeout: int = 300,
 ) -> Path:
+    plip_command = resolve_plip_command()
     pdb_path, temp_dir = prepare_structure(structure_path)
 
     if output_txt is None:
@@ -110,17 +112,6 @@ def analyze_structure(
     output_txt_path.parent.mkdir(parents=True, exist_ok=True)
 
     plip_output_dir = Path(tempfile.mkdtemp(prefix="plip_output_"))
-
-    plip_command = os.environ.get("PLIP_COMMAND")
-    if plip_command and not Path(plip_command).is_file():
-        raise RuntimeError(f"Configured PLIP_COMMAND does not exist: {plip_command}")
-    plip_command = plip_command or shutil.which("plipcmd.py") or shutil.which("plipcmd")
-    if plip_command is None:
-        configured = Path("/usr/local/bin/plipcmd.py")
-        if configured.is_file():
-            plip_command = str(configured)
-    if plip_command is None:
-        raise RuntimeError("PLIP command not found. Run structure analysis inside the configured compute service.")
 
     cmd = [
         plip_command,

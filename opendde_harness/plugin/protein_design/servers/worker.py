@@ -94,8 +94,30 @@ async def run_task(task_id: str, task_root: Path) -> TaskSnapshot:
         opendde_harness_config,
         registry=registry,
     )
+    memory_error = None
+    is_protea = opendde_harness_config.memory.backend == "protea"
+    expected_settings = opendde_harness_config.plugins.config.get("protea") or {}
+    memory_agent = getattr(backend, "agent_id", None) or (
+        opendde_harness_config.memory.agent_id if is_protea else plugin_config.get("memory_agent_id", "default")
+    )
+    memory_app = getattr(backend, "app_id", None) or (
+        expected_settings.get("app_id", "protea") if is_protea else "protein-design"
+    )
+    memory_project = getattr(backend, "project_id", None) or (
+        expected_settings.get("project_id", "default") if is_protea else None
+    )
     if backend is not None:
-        await backend.start()
+        try:
+            if getattr(backend, "requires_llm_provider", False):
+                backend.bind_provider(provider, str(runtime_config.agents.defaults.model))
+            await backend.start()
+        except Exception as exc:
+            memory_error = f"{type(exc).__name__}: {exc}"
+            logger.warning("Task {} is running with degraded memory: {}", task_id, memory_error)
+            backend = None
+    elif is_protea:
+        memory_error = "Configured Protea backend could not be constructed"
+        logger.warning("Task {} is running with degraded memory: {}", task_id, memory_error)
     client: ProteinDesignComputeClient = selection.client
     session = OpenDDEHarnessStructuredSession(
         provider,
@@ -109,10 +131,13 @@ async def run_task(task_id: str, task_root: Path) -> TaskSnapshot:
         # canonical agent owner.  Recall must use that same identity; a second
         # plugin-level default previously wrote under ``default`` and searched
         # under ``protein-design``, yielding an apparently healthy empty store.
-        agent_id=str(getattr(backend, "agent_id", None) or plugin_config.get("memory_agent_id", "default")),
-        app_id="protein-design-minibinder" if workflow.design_type == "minibinder" else "protein-design",
-        project_id=None,
+        agent_id=str(memory_agent),
+        app_id=memory_app,
+        project_id=memory_project,
+        pending_dir=store.task_dir(task_id) / "pending-memory",
+        startup_error=memory_error,
     )
+    await memory.retry_pending_cycles(task_id)
     phases = ProteinDesignPhases(
         session,
         client,
@@ -168,7 +193,7 @@ async def run_task(task_id: str, task_root: Path) -> TaskSnapshot:
             await session.close()
         if backend is not None:
             with contextlib.suppress(Exception):
-                await backend.stop()
+                await asyncio.wait_for(backend.stop(), timeout=15)
 
 
 def main() -> None:

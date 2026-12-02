@@ -51,17 +51,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** pi lets a credential suppress a provider default with a null header; our own fetch has none to suppress. */
-function plainHeaders(headers: Record<string, string | null> | undefined): Record<string, string> | undefined {
-  if (!headers) {
-    return undefined
-  }
-  return Object.fromEntries(Object.entries(headers).filter(([, value]) => typeof value === 'string')) as Record<
-    string,
-    string
-  >
-}
-
 /**
  * The prompt the model sees: the replayed history, then every message since.
  * This is what the extension keeps as `explicitHistory`, rebuilt per request
@@ -121,7 +110,7 @@ export async function runCompaction(
   const requestModel: Model<Api> = auth?.auth.baseUrl ? { ...model, baseUrl: auth.auth.baseUrl } : model
   const result = await callRemoteCompactionEndpoint({
     apiKey,
-    headers: plainHeaders(auth?.auth.headers),
+    headers: auth?.auth.headers,
     input: normalizeResponseItemsForPrompt(replayedInput(params.replay, params.context), requestModel),
     instructions: params.context.systemPrompt,
     model: requestModel,

@@ -154,7 +154,7 @@ def wire_usage(
     prompt_total = snapshot.input_tokens + cached + snapshot.cache_write_tokens
     reported = snapshot.cache_reported and prompt_total > 0
     context_max = (window.tokens or 0) if window is not None else 0
-    context_used = prompt_tokens + completion_tokens
+    context_used = prompt_total + completion_tokens
 
     return {
         "prompt_tokens": prompt_tokens,
@@ -297,7 +297,7 @@ class TurnAccounting:
             messages=list(sent or []),
             tools=list(tools or []),
             model=model,
-            prompt_tokens=int(response.usage.get("prompt_tokens", 0) or 0),
+            prompt_tokens=snapshot.input_tokens + snapshot.cache_read_tokens + snapshot.cache_write_tokens,
             window=window.tokens or 0,
             length=history_len,
         )

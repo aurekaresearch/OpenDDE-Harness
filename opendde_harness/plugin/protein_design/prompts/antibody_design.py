@@ -77,6 +77,7 @@ DESIGN_PROMPT = """Current antibody-design context.
 {feedback_summary}
 
 === PARENT ===
+- Candidate ID: {parent_id}
 - Sequence context: {parent_binder_sequence}
 - Structure path: {parent_structure_path}
 - Length: {parent_binder_length}

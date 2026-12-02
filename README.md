@@ -1,6 +1,5 @@
 # OpenDDE Harness
 
-
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 ![Status](https://img.shields.io/badge/status-preview-orange)
@@ -24,6 +23,10 @@ Harness for agentic antibody design: prepare targets, optimize CDR sequences, pr
 
 ## News
 
+- **2026-12-02: OpenDDE v2 (`v2.0.0`), upgraded Memory System, and design-loop reliability improvements!**
+    - **OpenDDE v2 (`v2.0.0`)**: Upgraded built-in structure prediction to [OpenDDE `v2.0.0`](https://github.com/aurekaresearch/OpenDDE) (`aurekaresearch/opendde-harness:v2`) with the unified `opendde_v2.pt` checkpoint and automatic download verification.
+    - **Memory System Upgrade**: Upgraded to an embedded MV2-based memory system supporting text, protein sequence, and structure recall with interface clustering and evidence-audited extraction.
+    - **Design-Loop Reliability**: Added per-cycle fold seed rotation with disjoint `post_refold` seeds (`fold.rotate_seeds: true`), bounded `post_refold`, tiered `post_filter`, and normalized `analyze_epitope` outputs.
 - **2026-09-09: Introducing OpenDDE Harness (preview) for agentic antibody design! Read the [technical report](docs/assets/OpenDDE_harness_tech_report.pdf).**
     - Design VHH, scFv, and paired VH/VL binders with LLM-guided sequence optimization and OpenDDE structure prediction.
     - Get started with the [installation guide](docs/installation.md), [onboarding](docs/onboarding.md), and [design examples](docs/examples/).
@@ -42,6 +45,17 @@ currently supported. Use
 [`uv`](https://docs.astral.sh/uv/getting-started/installation/) to install the
 `opendde-harness` package and its `ddeharness` command in an isolated environment.
 No environment activation is needed.
+
+### Run this branch from source
+
+From the repository root, install the locked dependencies (including prebuilt `protea-mv2` wheels on Linux x86-64 and Apple Silicon) and check the client.
+
+```bash
+uv sync --locked --python 3.12
+uv run ddeharness --version
+```
+
+For the quick start below, prefix each `ddeharness` command with `uv run` when working from this checkout. For memory configuration and controller-side search tools, see the [Protea setup guide](opendde_harness/memory_engine/protea/README.md).
 
 ### Install from PyPI
 
@@ -105,7 +119,9 @@ Local compute requires Linux x86-64 and Docker; CUDA also requires NVIDIA driver
 and NVIDIA Container Toolkit. See [onboarding](docs/onboarding.md) for setup and
 model preparation details.
 
-After setup, check your configuration, memory service, and compute readiness:
+This branch uses the `aurekaresearch/opendde-harness:v2` (`cu128-torch271-opendde-v2`) compute image, which integrates the released OpenDDE `v2.0.0` codebase at `/opt/opendde` on the CUDA 12.8 / Python 3.12 runtime. `ddeharness onboard` and `ddeharness compute prepare --mode local` automatically download and SHA256-verify the unified `opendde_v2.pt` checkpoint from Hugging Face (`aurekaresearch/OpenDDE` `checkpoints/v2/opendde_v2.pt`) into `$OPENDDE_ROOT_DIR/checkpoint/` (default `~/.cache/opendde/checkpoint/`) for all design modes. Built-in folding uses one device per inference worker and rotates fold seeds deterministically per search cycle with disjoint held-out `post_refold` seeds by default (`fold.rotate_seeds: true`) to prevent single-seed reward hacking without reloading persistent GPU workers. For an unmanaged local worker outside Docker, set `STRUCTPRED_OPENDDE_CODE_DIR` to the OpenDDE v2 checkout and `STRUCTPRED_OPENDDE_PYTHON` if using a separate interpreter.
+
+After setup, check your configuration, memory runtime, and compute readiness:
 
 ```bash
 ddeharness doctor
@@ -157,13 +173,13 @@ structures captured in the client's tracing data. See the [dashboard guide](docs
 
 ## Development & License
 
-See the [repository rules](AGENTS.md) and [compute image build instructions](docker/README.md). Ordinary users consume a prebuilt image; Dockerfiles remain available for publishers and customization. Licensed under [Apache-2.0](LICENSE); see [third-party notices](LICENSES/README.md). TUI and memory foundations are adapted from Raven, and long-term memory is served by EverOS. Models may have separate terms. Computational results require experimental validation. Model calls and compute may incur costs.
+See the [repository rules](AGENTS.md) and [compute image build instructions](docker/README.md). Ordinary users consume a prebuilt image; Dockerfiles remain available for publishers and customization. Licensed under [Apache-2.0](LICENSE); see the [Protea third-party notices](opendde_harness/memory_engine/protea/THIRD_PARTY_NOTICES.md). TUI and memory foundations are adapted from Raven, and long-term memory uses the embedded Protea MV2 writer and search engine. Models may have separate terms. Computational results require experimental validation. Model calls and compute may incur costs.
 
 ## Citation and Acknowledgements
 
 If you use OpenDDE Harness in your work, please cite this software and the technical report linked above. When using OpenDDE for structure prediction, also cite the [OpenDDE technical report](https://arxiv.org/abs/2607.03787) and follow its citation and acknowledgement guidance. Cite the original methods for other models and tools used in your experiments, including SolubleMPNN and ESM2 when applicable.
 
-We acknowledge Raven, EverOS, and the upstream projects listed in the [third-party notices](LICENSES/README.md). Their software and model licenses continue to apply.
+We acknowledge Raven, Protea, and the upstream projects listed in the [Protea third-party notices](opendde_harness/memory_engine/protea/THIRD_PARTY_NOTICES.md). Their software and model licenses continue to apply.
 
 ## Partnership and Collaboration
 

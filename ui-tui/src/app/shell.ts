@@ -102,6 +102,7 @@ export class AppShell {
     }
 
     this.leaving = true
+    this.opts.tui.terminal.setProgramStatus({ state: 'clear' })
     this.opts.phase2().dispose()
     this.opts.phase3().dispose()
     this.unlistenResize()

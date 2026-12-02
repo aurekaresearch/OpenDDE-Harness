@@ -28,7 +28,7 @@ def local_backend(tmp_path, monkeypatch):
     (root_dir / "common").mkdir(parents=True)
     for name in OPENDDE_COMMON_ASSETS:
         (root_dir / "common" / name).write_text("asset")
-    checkpoint = root_dir / "checkpoint/opendde.pt"
+    checkpoint = root_dir / "checkpoint/opendde_v2.pt"
     checkpoint.parent.mkdir()
     checkpoint.write_text("checkpoint")
     monkeypatch.setenv("STRUCTPRED_OPENDDE_CODE_DIR", str(code_dir))
@@ -74,6 +74,38 @@ async def test_health_is_degraded_when_the_backend_is_incomplete(tmp_path, monke
     assert payload["status"] == "degraded"
     assert payload["workers"]["backend"]["checkpoint_ready"] is False
     assert payload["workers"]["tools"]["esm2"]["ready"] is True
+
+
+@pytest.mark.parametrize("source_present", [True, False])
+async def test_plip_health_exercises_wrapper(tmp_path, monkeypatch, source_present):
+    import sys
+
+    source = tmp_path / "runtime" / "plipcmd.py"
+    if source_present:
+        source.parent.mkdir()
+        source.write_text("import sys\nsys.exit(0 if sys.argv[1:] == ['--help'] else 1)\n")
+    wrapper = tmp_path / "plipcmd.py"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{source}" "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PLIP_COMMAND", str(wrapper))
+    monkeypatch.setattr(compute_assets, "inspect_assets", lambda *_: asset_report(tmp_path, []))
+    service = harness_module.PythonProteinDesignHarness(output_path=str(tmp_path / "output"))
+
+    payload = await service.health(execution_mode="local")
+    tool = payload["workers"]["tools"]["plip"]
+    assert tool["required"] is True
+    assert tool["ready"] is source_present
+    if not source_present:
+        assert str(source) in tool["reason"]
+
+
+def test_plip_health_retries_failure_and_shares_success(tmp_path, monkeypatch):
+    probes = iter([{"required": True, "ready": False}, {"required": True, "ready": True}])
+    monkeypatch.setattr(harness_module, "plip_health", lambda: next(probes))
+    service = harness_module.PythonProteinDesignHarness(output_path=str(tmp_path))
+    assert not service._plip_health()["ready"]
+    assert service._plip_health()["ready"]
+    assert service._plip_health()["ready"]
 
 
 async def test_health_rejects_an_unsupported_backend(tmp_path):

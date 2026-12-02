@@ -353,6 +353,8 @@ describe('what a launched UI persists', () => {
     }
 
     const server = createServer(connection => {
+      // Peer disconnects during teardown can emit ECONNRESET on macOS.
+      connection.on('error', () => {})
       let buffer = ''
 
       connection.on('data', chunk => {
@@ -490,7 +492,10 @@ describe('what a launched UI persists', () => {
         super.write(data)
 
         if (data.includes(`${ESC}]11;?`)) {
-          queueMicrotask(() => this.onInput?.(`${ESC}]11;rgb:ffff/ffff/ffff${BEL}`))
+          queueMicrotask(() => {
+            this.onInput?.(`${ESC}]11;rgb:ffff/ffff/ffff${BEL}`)
+            this.onInput?.(`${ESC}[?1;2c`)
+          })
         }
       }
     }

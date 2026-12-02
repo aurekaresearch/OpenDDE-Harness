@@ -14,6 +14,9 @@ Geometry gate results are evidence, not an automatic exclusion rule.
 Missing measurements are unknown, never zero, favorable evidence, or a penalty.
 Never invent measurements, contacts, residues, or experimental facts.
 Return exactly top_k decisions with unique contiguous ranks from 1 to top_k.
+In each decision's candidate_id field, return the candidate's short_id (e.g. C001)
+from candidate_evidence rather than retyping long IDs; Python maps short_id back
+to the canonical candidate_id.
 Keep each rationale within 240 characters, at most two strengths and two risks
 (160 characters per item), and strategy_summary within 600 characters. Use at
 most eight risk_notes (240 characters per note). Do not explain every

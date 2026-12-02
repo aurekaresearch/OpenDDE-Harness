@@ -347,6 +347,12 @@ class JobStore:
 
     async def _fold_candidates_parallel(self, payload: dict[str, Any], devices: Sequence[int]) -> dict[str, Any]:
         """Fan out one population across resident single-GPU workers in this service."""
+        from opendde_harness.plugin.protein_design.servers.backends.fold import resolve_fold_seeds
+
+        base_options = dict(payload.get("options") or {})
+        if base_options.get("seeds") is not None:
+            # Resolve symbolic seeds once so every GPU shard evaluates the batch on identical seeds.
+            base_options["seeds"] = resolve_fold_seeds(base_options["seeds"])
         groups: list[list[tuple[int, dict[str, Any]]]] = [[] for _ in devices]
         for index, candidate in enumerate(payload["candidates"]):
             groups[index % len(devices)].append((index, candidate))
@@ -354,7 +360,7 @@ class JobStore:
         for device, group in zip(devices, groups, strict=True):
             shard = dict(payload)
             shard["candidates"] = [candidate for _index, candidate in group]
-            options = {**(payload.get("options") or {}), "parallel_gpu_index": device}
+            options = {**base_options, "parallel_gpu_index": device}
             options["esm2_options"] = {**(options.get("esm2_options") or {}), "device": f"cuda:{device}"}
             shard["options"] = options
             calls.append(self._harness.invoke("fold", with_leased_devices("fold", shard, [device])))
@@ -397,7 +403,7 @@ def create_app(
     for key, value in model_environment(os.environ.get("OPENDDE_HARNESS_WEIGHTS_DIR", "/weights")).items():
         os.environ.setdefault(key, value)
     os.environ.setdefault("OPENDDE_HARNESS_PROJECT_ROOT", "/workspace")
-    os.environ.setdefault("STRUCTPRED_OPENDDE_CODE_DIR", "/workspace/external/opendde")
+    os.environ.setdefault("STRUCTPRED_OPENDDE_CODE_DIR", "/opt/opendde")
     os.environ.setdefault("PROTEIN_DESIGN_OUTPUT_PATH", "/output")
     environment = None
     code_version = None

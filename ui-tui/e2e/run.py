@@ -125,7 +125,7 @@ class Fixture:
                 }
             },
             "memory": {"backend": None},
-            "plugins": {"disabled": ["long-term-memory", "protein-design"]},
+            "plugins": {"disabled": ["protea", "protein-design"]},
             "skillForge": {"enabled": False},
             "runtime": {"checkpoint": {"policy": "never"}},
             "tracing": {"enabled": False},

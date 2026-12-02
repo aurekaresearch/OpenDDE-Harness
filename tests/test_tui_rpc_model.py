@@ -371,7 +371,7 @@ async def test_the_curated_shortlist_answers_only_when_the_service_cannot(config
     result = await model_methods.model_options({"slug": "deepseek"})
 
     assert count_http == []
-    assert "deepseek/deepseek-v4-flash" in result["providers"][0]["models"]
+    assert "deepseek/deepseek-flash" in result["providers"][0]["models"]
 
 
 async def test_a_provider_with_no_shortlist_offers_nothing_rather_than_guessing(config_path, offline, count_http):
@@ -395,7 +395,7 @@ async def test_the_expansion_the_old_client_sends_comes_back_complete(config_pat
     assert count_http == []
     assert next(row for row in opening["providers"] if row["slug"] == "deepseek")["models_loaded"] is False
     assert expansion["providers"][0]["models_loaded"] is True
-    assert "deepseek/deepseek-v4-flash" in expansion["providers"][0]["models"]
+    assert "deepseek/deepseek-flash" in expansion["providers"][0]["models"]
 
 
 async def test_the_model_in_use_heads_its_providers_list(config_path, offline, count_http):

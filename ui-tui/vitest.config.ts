@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
@@ -5,7 +6,9 @@ export default defineConfig({
     // Same stub the bundle uses: the compaction extension's local-summary
     // import would otherwise need the whole pi coding agent installed.
     alias: {
-      '@earendil-works/pi-coding-agent': new URL('src/model-service/pi-coding-agent-stub.ts', import.meta.url).pathname
+      '@earendil-works/pi-coding-agent': fileURLToPath(
+        new URL('./src/model-service/pi-coding-agent-stub.ts', import.meta.url)
+      )
     }
   },
   test: {

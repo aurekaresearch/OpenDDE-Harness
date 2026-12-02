@@ -122,21 +122,19 @@ def build_agent_loop(
     does. ``provider_pool`` is what lets a session run on a model other than
     ``provider``'s; a one-shot turn has no session to switch and passes none.
 
-    ``backend`` is the memory owner, and this is where the default one is
-    decided. A caller that resolved a plugin backend from ``memory.backend``
-    passes it; a config that names no backend gets the host's own markdown
-    writer, so a fresh install remembers what was said instead of writing
-    nothing. Two values leave the loop with no owner at all: ``memory.backend:
-    "off"``, which is the user saying so, and a named backend that failed to
-    build, because the config declared an owner and quietly substituting a
-    different one would start writing files that backend knows nothing about.
+    A named plugin owns durable extraction. Omitted memory settings select
+    Protea. Explicitly disabled memory leaves the loop without a writer.
     """
     from opendde_harness.agent.loop.main import AgentLoop
 
     settings = AgentLoopSettings.from_config(config)
-    if backend is None and config.memory.backend is None:
-        # Unset, not ``"off"``: the sentinel is the one way to have no owner.
-        backend = build_host_memory_backend(config, provider=provider, settings=settings, now_fn=now_fn)
+    if backend is None and config.memory.backend == "protea":
+        from opendde_harness.cli._plugin_stack import maybe_build_memory_backend
+
+        backend = maybe_build_memory_backend(config.workspace_path, config)
+
+    if getattr(backend, "requires_llm_provider", False):
+        backend.bind_provider(provider, settings.model or provider.get_default_model())
 
     return AgentLoop(
         provider,
@@ -150,41 +148,6 @@ def build_agent_loop(
         hooks=hooks,
         strategies=strategies,
         provider_pool=provider_pool,
-    )
-
-
-def build_host_memory_backend(
-    config: Config,
-    *,
-    provider: "LLMProvider",
-    settings: AgentLoopSettings,
-    now_fn: Callable[[], datetime] | None = None,
-) -> "MemoryBackend":
-    """The host's own memory writer, bound to the model the host booted on.
-
-    Built here rather than inside the loop because the loop takes its backend as
-    a collaborator: one owner, decided by the call site, which is what keeps a
-    plugin backend and this one from both writing.
-
-    The binding is the fallback only. Every annotation resolves the running
-    turn's binding first (``providers.binding.resolve``), and the drain task a
-    turn spawns inherits that turn's context -- so what indexes a conversation is
-    the model the conversation ran on, not whichever one the process started
-    with.
-    """
-    from opendde_harness.memory_engine.consolidate.consolidator import MemoryStore
-    from opendde_harness.memory_engine.host_backend import HostMarkdownBackend
-    from opendde_harness.providers.binding import ModelBinding
-
-    return HostMarkdownBackend(
-        MemoryStore(config.workspace_path, now_fn=now_fn),
-        binding=ModelBinding(
-            provider,
-            settings.model or provider.get_default_model(),
-            provider_name=settings.provider,
-        ),
-        enable_foresight=config.memory.foresight,
-        now_fn=now_fn,
     )
 
 
@@ -248,7 +211,7 @@ def build_tool_registry(
     # set_broker once the transport (TUI RPC server) exists.
     tools.register(AskUserTool())
 
-    # Plugin-contributed tools (e.g. the memory plugin's ``understand_media``).
+    # Plugin-contributed tools, including project-scoped memory recall.
     for tool in plugin_tools:
         tools.register(tool)
 

@@ -12,10 +12,8 @@ OPENDDE_COMMON_ASSETS = (
     "release_date_cache.json",
 )
 
-#: Legacy installations default to antibody weights; new tasks resolve by mode
-#: on the compute host, unless an explicit checkpoint was provided.
-DEFAULT_CHECKPOINT = "opendde_abag.pt"
-DESIGN_CHECKPOINTS = {"antibody": DEFAULT_CHECKPOINT, "minibinder": "opendde.pt"}
+DEFAULT_CHECKPOINT = "opendde_v2.pt"
+DESIGN_CHECKPOINTS = {"antibody": DEFAULT_CHECKPOINT, "minibinder": DEFAULT_CHECKPOINT}
 
 
 def resolve_checkpoint(design_type: str = "antibody", explicit: str | None = None) -> Path:
@@ -25,7 +23,7 @@ def resolve_checkpoint(design_type: str = "antibody", explicit: str | None = Non
     configured = explicit or os.environ.get("STRUCTPRED_OPENDDE_CHECKPOINT_PATH", "")
     if configured:
         path = Path(configured).expanduser()
-        if explicit or path.name not in DESIGN_CHECKPOINTS.values():
+        if explicit or path.name not in {"opendde.pt", "opendde_abag.pt"}:
             return path
         return path.with_name(DESIGN_CHECKPOINTS[design_type])
     root = Path(os.environ.get("STRUCTPRED_OPENDDE_ROOT_DIR") or opendde_cache_path()).expanduser()
@@ -36,8 +34,8 @@ def checkpoint_status(path: Path, design_type: str) -> dict:
     """Lightweight runtime check; full digest verification belongs to preparation."""
     error = None
     try:
-        if design_type == "minibinder" and "abag" in path.name.lower():
-            error = "minibinder requires a general protein checkpoint, not antibody weights"
+        if path.name in {"opendde.pt", "opendde_abag.pt"}:
+            error = "OpenDDE v2 requires its matching checkpoint"
         elif not path.is_file() or not os.access(path, os.R_OK):
             error = "missing or unreadable"
         elif not path.stat().st_size:

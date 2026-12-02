@@ -290,6 +290,11 @@ class WorkflowConfig(ContractModel):
     mutation_count_instruction: str = "Use the configured bounded CDR mutation count."
     post_filter_enabled: bool = False
     post_filter_top_k: int = Field(default=20, ge=1)
+    post_refold_pool_multiplier: int = Field(default=2, ge=1, le=20)
+    post_refold_mpnn_survivors_per_parent: int = Field(default=4, ge=0, le=40)
+    post_refold_include_parents: bool = False
+    post_refold_mpnn_temperature: float | None = Field(default=None, gt=0.0, le=1.0, allow_inf_nan=False)
+    post_filter_shortlist_size: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def validate_cycle_schedule(self) -> "WorkflowConfig":
@@ -415,6 +420,14 @@ class PostFilterAgentOutput(ContractModel):
     decisions: list[PostFilterDecision] = Field(min_length=1)
     risk_notes: list[Annotated[str, Field(max_length=240)]] = Field(default_factory=list, max_length=8)
 
+    def resolve_aliases(self, alias_map: Mapping[str, str]) -> None:
+        if not alias_map:
+            return
+        for item in self.decisions:
+            key = item.candidate_id.strip()
+            if key in alias_map:
+                item.candidate_id = alias_map[key]
+
     def validate_ranking(self, candidate_ids: set[str], *, top_k: int | None = None) -> None:
         expected = len(candidate_ids) if top_k is None else min(top_k, len(candidate_ids))
         counts = Counter(item.candidate_id for item in self.decisions)
@@ -461,6 +474,24 @@ class HotspotCoordinate(ContractModel):
     position: int = Field(ge=0)
 
 
+def _normalize_epitope_cdr_positions(raw: Any) -> list[int]:
+    if isinstance(raw, dict) and {"start", "end"} <= set(raw):
+        start, end = raw["start"], raw["end"]
+        if (
+            isinstance(start, int)
+            and not isinstance(start, bool)
+            and isinstance(end, int)
+            and not isinstance(end, bool)
+        ):
+            if 0 <= start <= end:
+                return list(range(start, end + 1))
+    if isinstance(raw, list) and all(isinstance(v, int) and not isinstance(v, bool) for v in raw):
+        if len(raw) == 2 and 0 <= raw[0] and raw[1] > raw[0] + 1:
+            return list(range(raw[0], raw[1] + 1))
+        return list(raw)
+    return raw
+
+
 class EpitopeAnalysisRequest(ContractModel):
     task_id: str | None = None
     structure_path: str
@@ -469,6 +500,62 @@ class EpitopeAnalysisRequest(ContractModel):
     cdr_regions: dict[str, dict[str, list[int]]]
     cutoff: float = Field(default=4.5, gt=0.0, le=20.0)
     hotspots: list[HotspotCoordinate] = Field(default_factory=list, max_length=256)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_cdr_regions(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        raw = data.get("cdr_regions")
+        if not isinstance(raw, dict) or not raw:
+            return data
+        ab_chains = data.get("antibody_chains")
+        ab_set = set(ab_chains) if isinstance(ab_chains, list) else set()
+
+        def _is_range_dict(v: Any) -> bool:
+            return (
+                isinstance(v, dict)
+                and {"start", "end"} <= set(v)
+                and all(isinstance(v[k], int) for k in ("start", "end"))
+            )
+
+        # Case 1: flat CDR map without outer chain dict, e.g. {"H1": [25, 34]} or {"H1": {"start": 25, "end": 34}}
+        if (
+            len(ab_set) == 1
+            and not (set(raw) & ab_set)
+            and all(isinstance(v, list) or _is_range_dict(v) for v in raw.values())
+        ):
+            chain_id = next(iter(ab_set))
+            normalized = {chain_id: {str(name): _normalize_epitope_cdr_positions(val) for name, val in raw.items()}}
+            return {**data, "cdr_regions": normalized}
+
+        # Case 2: chain-keyed dict where values are lists of spans/groups or dicts with {start, end} / [start, end]
+        normalized_outer: dict[str, Any] = {}
+        changed = False
+        for chain_id, spec in raw.items():
+            if isinstance(spec, list):
+                # e.g. {"D": [[25, 34], [49, 58], [98, 114]]} or {"D": [25, 26, ...]}
+                if spec and all(isinstance(item, (list, dict)) for item in spec):
+                    normalized_outer[chain_id] = {
+                        f"CDR{idx}": _normalize_epitope_cdr_positions(item) for idx, item in enumerate(spec, start=1)
+                    }
+                    changed = True
+                elif spec and all(isinstance(item, int) and not isinstance(item, bool) for item in spec):
+                    normalized_outer[chain_id] = {"CDR1": _normalize_epitope_cdr_positions(spec)}
+                    changed = True
+                else:
+                    normalized_outer[chain_id] = spec
+            elif isinstance(spec, dict):
+                inner: dict[str, Any] = {}
+                for cdr_name, val in spec.items():
+                    coerced = _normalize_epitope_cdr_positions(val)
+                    if coerced != val:
+                        changed = True
+                    inner[cdr_name] = coerced
+                normalized_outer[chain_id] = inner
+            else:
+                normalized_outer[chain_id] = spec
+        return {**data, "cdr_regions": normalized_outer} if changed else data
 
 
 class StructureAnalysisRequest(ContractModel):

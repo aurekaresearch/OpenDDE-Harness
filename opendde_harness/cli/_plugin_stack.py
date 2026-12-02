@@ -106,8 +106,8 @@ def maybe_build_memory_backend(
        wasn't installed), log a warning and return ``None``.
     3. Resolve the per-plugin config slice from
        ``config.plugins.config`` — first by plugin id (the canonical
-       key, e.g. ``"long-term-memory"``), then by backend contribution
-       name (the friendlier key, e.g. ``"longterm"``) as a fallback.
+       key, e.g. ``"protea"``), then by backend contribution
+       name (the friendlier key, e.g. ``"protea"``) as a fallback.
 
     The returned backend has **not** been ``await``-started — the
     caller (CLI bootstrap) is responsible for the
@@ -116,10 +116,6 @@ def maybe_build_memory_backend(
     """
     name = config.memory.backend
     if name is None or name == BACKEND_OFF:
-        # Unset is the host's own writer, which the loop factory builds because it
-        # is not a plugin; ``"off"`` is no owner at all. Neither is a contribution
-        # to look up, and warning that no plugin provides them would be a boot-time
-        # complaint about a config that is exactly right.
         return None
     if registry is None:
         registry = build_plugin_registry(config)
@@ -235,10 +231,10 @@ def _resolve_plugin_config_slice(
     Tries two keys, in order:
 
     1. The **plugin id** that contributes ``backend_name`` (canonical,
-       e.g. ``"long-term-memory"`` — comes from the manifest's
+       e.g. ``"protea"`` — comes from the manifest's
        ``[plugin] id`` field).
     2. The **backend contribution name** itself
-       (e.g. ``"longterm"`` — friendlier for handwritten config files).
+       (e.g. ``"protea"`` — friendlier for handwritten config files).
 
     Returns an empty dict when neither key is present, so the plugin
     factory receives a deterministic shape and applies its own

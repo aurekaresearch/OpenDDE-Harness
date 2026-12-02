@@ -2,12 +2,8 @@
 
 ``user.md`` (the profile) and ``episodes.md`` (the episodic log) are advertised
 to the agent as ordinary workspace files, and every read and write of them goes
-through :class:`MemoryStore`. Nothing here decides *what* to write: the prompts
-that annotate a conversation and rewrite a profile section live in
-:mod:`opendde_harness.memory_engine.host_backend`, which is the default
-:class:`~opendde_harness.memory_engine.backend.MemoryBackend`. A workspace with a
-plugin backend configured has that backend as its owner instead, and these two
-files are then whatever their user maintains by hand.
+through :class:`MemoryStore`. The native Protea backend owns automatic extraction. These
+workspace files can still contain user-maintained notes.
 
 What :class:`MemoryStore` owns is the shape of those files and the discipline of
 changing them:

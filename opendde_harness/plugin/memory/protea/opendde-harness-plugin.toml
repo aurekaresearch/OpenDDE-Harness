@@ -1,0 +1,19 @@
+[plugin]
+id = "protea"
+version = "0.5.0"
+display_name = "Protea"
+opendde_harness = ">=0.1"
+bundled = true
+enabled_by_default = true
+
+[[plugin.contributes.memory_backends]]
+name = "protea"
+factory = "opendde_harness.plugin.memory.protea.backend:make_backend"
+
+[[plugin.contributes.tools]]
+name = "memory_recall"
+factory = "opendde_harness.plugin.memory.protea.backend:make_recall"
+
+[[plugin.contributes.tools]]
+name = "memory_get"
+factory = "opendde_harness.plugin.memory.protea.backend:make_get"

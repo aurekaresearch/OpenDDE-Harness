@@ -50,7 +50,11 @@ def main():
     from opendde_harness.plugin.protein_design.servers.harness import PythonProteinDesignHarness
 
     code_root = Path(opendde_harness.__file__).resolve().parent.parent
-    os.environ.setdefault("STRUCTPRED_OPENDDE_CODE_DIR", str(code_root / "external/opendde"))
+    default_opendde = Path("/opt/opendde")
+    os.environ.setdefault(
+        "STRUCTPRED_OPENDDE_CODE_DIR",
+        str(default_opendde if (default_opendde / "runner/inference.py").is_file() else code_root / "external/opendde"),
+    )
     torch.set_num_threads(4)
     report = {
         "device": args.device,

@@ -127,3 +127,36 @@ def test_memory_source_unscoped_default_is_unchanged_and_failures_degrade():
     backend.recall.assert_awaited_once_with("query", agent_id="host", top_k=3)
     backend.recall.side_effect = RuntimeError("offline")
     assert asyncio.run(DesignMemory(backend, agent_id="designer").retrieve_skills("target", "query")) == []
+
+
+def test_design_skill_retrieval_forwards_multimodal_scope_kwargs():
+    backend = SimpleNamespace(
+        search_multi_modal=AsyncMock(),
+        recall_scoped=AsyncMock(
+            return_value=[
+                SimpleNamespace(
+                    text="skill instructions",
+                    score=0.8,
+                    metadata={"id": "skill-1", "name": "CDR Triage", "type": "skill"},
+                ),
+            ]
+        ),
+    )
+    conditions = {"design_type": "antibody", "hotspots": {"A": [9]}, "fixed_residues": {}, "cdr_regions": {}}
+    result = asyncio.run(
+        DesignMemory(backend, agent_id="designer", app_id="protea", project_id="proj-1").retrieve_skills(
+            "CCL24_EPI01",
+            "lessons",
+            sequence="EVQL",
+            chain_roles={"A": "target", "D": "binder"},
+            protocol="protein-eval-abc",
+            conditions=conditions,
+        )
+    )
+    assert [item.native_id for item in result] == ["skill-1"]
+    kwargs = backend.recall_scoped.call_args.kwargs
+    assert kwargs["target"] == "CCL24_EPI01"
+    assert kwargs["sequence"] == "EVQL"
+    assert kwargs["structure_path"] is None
+    assert kwargs["protocol"] == "protein-eval-abc"
+    assert kwargs["conditions"] == conditions

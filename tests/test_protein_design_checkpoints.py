@@ -7,14 +7,14 @@ from opendde_harness.plugin.protein_design.core.asset_paths import checkpoint_st
 
 def test_checkpoint_resolution_by_mode_and_override(monkeypatch, tmp_path):
     monkeypatch.setenv("STRUCTPRED_OPENDDE_CHECKPOINT_PATH", str(tmp_path / "opendde_abag.pt"))
-    assert resolve_checkpoint("antibody") == tmp_path / "opendde_abag.pt"
-    assert resolve_checkpoint("minibinder") == tmp_path / "opendde.pt"
+    assert resolve_checkpoint("antibody") == tmp_path / "opendde_v2.pt"
+    assert resolve_checkpoint("minibinder") == tmp_path / "opendde_v2.pt"
     assert resolve_checkpoint("minibinder", "/custom/model.pt") == Path("/custom/model.pt")
     monkeypatch.setenv("STRUCTPRED_OPENDDE_CHECKPOINT_PATH", "/custom/model.pt")
     assert resolve_checkpoint("minibinder") == Path("/custom/model.pt")
     monkeypatch.delenv("STRUCTPRED_OPENDDE_CHECKPOINT_PATH")
     monkeypatch.setenv("STRUCTPRED_OPENDDE_ROOT_DIR", str(tmp_path))
-    assert resolve_checkpoint("minibinder") == tmp_path / "checkpoint/opendde.pt"
+    assert resolve_checkpoint("minibinder") == tmp_path / "checkpoint/opendde_v2.pt"
 
 
 def test_checkpoint_missing_empty_unreadable_and_wrong_mode(tmp_path, monkeypatch):
@@ -48,10 +48,10 @@ def test_health_checks_selected_mode_not_optional_checkpoint(tmp_path, monkeypat
     monkeypatch.setattr(engine, "_cached_backend_import_probe", lambda *a: (True, None))
     antibody = engine._health_snapshot("opendde", "local", None, None, design_type="antibody")
     mini = engine._health_snapshot("opendde", "local", None, None, design_type="minibinder")
-    assert antibody["status"] == "ok"
+    assert antibody["status"] == "degraded"
     assert mini["status"] == "degraded"
     assert not antibody["workers"]["backend"]["checkpoints"]["minibinder"]["ready"]
-    (tmp_path / "opendde.pt").write_bytes(b"test")
+    (tmp_path / "opendde_v2.pt").write_bytes(b"test")
     assert engine._health_snapshot("opendde", "local", None, None, design_type="minibinder")["status"] == "ok"
 
 

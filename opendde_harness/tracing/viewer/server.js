@@ -8,7 +8,6 @@ const { URL } = require('url')
 const { applyStateDirArg } = require('./state-dir')
 applyStateDirArg()
 const { readJsonl, getLogsDir } = require('./log-store')
-const memoryDeposits = require('./memory-deposits')
 const { projectProteinDesignRuns } = require('./protein-design-store')
 
 const PORT = Number(process.env.TRACE_UI_PORT || process.env.TRACING_UI_PORT || 4318)
@@ -695,59 +694,11 @@ function buildTraceGroups(sessionSpans) {
   })
 }
 
-// Enrich memory.store spans with the long-term memory deposit family (episode/fact/foresight/…)
-// distilled from that turn's memcell. Joined per-trace by (session_id, timestamp).
-// Read fresh each call so the view always reflects the latest async distillation.
-function enrichStoreDeposits(spans) {
-  const storeSpans = spans.filter(span => span.name === 'memory.store')
-  if (!storeSpans.length) return
-  let index
-  try {
-    index = memoryDeposits.buildDepositIndex(memoryDeposits.resolveMemoryRoot())
-  } catch {
-    return
-  }
-  if (!index || !index.size) return
-  for (const span of storeSpans) {
-    const attrs = span.attributes || {}
-    const sessionId = attrs['memory.session_id'] || span.sessionKey || span.sessionId
-    const deposit = memoryDeposits.resolveDeposit(index, sessionId, parseTime(span.startTime))
-    if (!deposit) {
-      attrs['memory.deposit_status'] = 'pending'
-      span.attributes = attrs
-      span.displaySubtitle = buildSpanSubtitle(span.name, attrs)
-      continue
-    }
-    const payload = {
-      parentId: deposit.parentId,
-      timestamp: deposit.timestamp,
-      deltaMs: deposit.deltaMs,
-      counts: deposit.counts,
-      families: {}
-    }
-    for (const [type, entries] of Object.entries(deposit.types)) {
-      payload.families[type] = entries.map(entry => ({
-        id: entry.id,
-        subject: entry.subject,
-        text: entry.text,
-        startTime: entry.startTime,
-        endTime: entry.endTime
-      }))
-    }
-    attrs['memory.deposit_status'] = 'distilled'
-    attrs['memory.deposit_summary'] = memoryDeposits.summarize(deposit)
-    attrs['memory.deposit_json'] = JSON.stringify(payload)
-    span.attributes = attrs
-    span.displaySubtitle = buildSpanSubtitle(span.name, attrs)
-  }
-}
-
 function buildSessions() {
   const rawSpans = dedupeSpans(readJsonl('spans')).map(normalizeSpan)
   const identityIndex = buildSessionIdentityIndex(rawSpans)
   const projectedSpans = rawSpans.map(span => projectSpanForDisplay(span, identityIndex)).filter(Boolean)
   const spans = synthesizeSubagentCallSpans(projectedSpans, identityIndex)
-  enrichStoreDeposits(spans)
   const events = readJsonl('events')
   const spansBySessionId = new Map()
   for (const span of spans) {

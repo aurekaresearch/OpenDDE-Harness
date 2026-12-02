@@ -74,12 +74,14 @@ class MemorySkillSource:
         app_id: str | None = None,
         project_id: str | None = None,
         memory_type: str | None = None,
+        recall_kwargs: dict[str, Any] | None = None,
     ) -> None:
         self._backend = backend
         self._agent_id = agent_id
         self._app_id = app_id
         self._project_id = project_id
         self._memory_type = memory_type
+        self._recall_kwargs = dict(recall_kwargs or {})
 
     async def search(
         self,
@@ -97,8 +99,15 @@ class MemorySkillSource:
         scoped = getattr(self._backend, "recall_scoped", None)
         if self._app_id is not None and callable(scoped):
             hits = await scoped(
-                query, agent_id=self._agent_id, top_k=k, app_id=self._app_id, project_id=self._project_id
+                query,
+                agent_id=self._agent_id,
+                top_k=k,
+                app_id=self._app_id,
+                project_id=self._project_id,
+                **self._recall_kwargs,
             )
+        elif self._memory_type == "agent_skill" and callable(getattr(self._backend, "recall_skills", None)):
+            hits = await self._backend.recall_skills(query, agent_id=self._agent_id, top_k=k)
         else:
             hits = await self._backend.recall(query, agent_id=self._agent_id, top_k=k)
 

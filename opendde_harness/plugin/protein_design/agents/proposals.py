@@ -160,15 +160,19 @@ class ProposalExecutor:
             remaining = context.candidate_count - len(proposals)
             if remaining == 0:
                 return proposals
-            # Share this round's sampling budget across the plans. Each round
-            # requests at most the number of missing candidates, never N per plan.
+            # Share this round's sampling budget across the plans. Retry rounds
+            # oversample to replace duplicate/invalid draws without wasting cycles.
             base, extra = divmod(remaining, len(plans))
             for plan_index, plan in enumerate(plans):
                 count = base + ((plan_index - attempt) % len(plans) < extra)
                 if not count:
                     continue
-                batch = await self._sample_inverse_folding(plan, context, count, attempt)
-                for proposal in batch[:count]:
+                sample_count = count if attempt == 0 else max(count * 2, 4)
+                batch = await self._sample_inverse_folding(plan, context, sample_count, attempt)
+                accepted = 0
+                for proposal in batch:
+                    if accepted >= count:
+                        break
                     try:
                         self._validate_batch([proposal], context)
                     except ProposalValidationError as exc:
@@ -179,10 +183,11 @@ class ProposalExecutor:
                         self._add_error("duplicate candidate sequence")
                         continue
                     seen.add(fingerprint)
+                    accepted += 1
                     proposals.append(
                         proposal.model_copy(
                             update={
-                                "candidate_id": f"c{context.cycle:04d}_{context.parent_id}_inverse_folding_{len(proposals) + 1:03d}",
+                                "candidate_id": f"inverse_folding_{len(proposals) + 1:03d}",
                                 "strategy": str(plan.get("strategy") or proposal.strategy),
                                 "risk_level": str(plan.get("risk_level") or proposal.risk_level),
                                 "metadata": {
@@ -193,10 +198,15 @@ class ProposalExecutor:
                             }
                         )
                     )
-        if len(proposals) != context.candidate_count:
+        if not proposals:
             raise ProposalValidationError(
-                f"inverse folding produced {len(proposals)}/{context.candidate_count} valid unique candidates "
+                f"inverse folding produced 0/{context.candidate_count} valid unique candidates "
                 f"after 3 sampling rounds; {'; '.join(dict.fromkeys(self.last_errors)) or 'backend returned too few candidates'}"
+            )
+        if len(proposals) < context.candidate_count:
+            self._add_error(
+                f"inverse folding produced {len(proposals)}/{context.candidate_count} valid unique candidates "
+                "after 3 sampling rounds"
             )
         return proposals
 
@@ -226,14 +236,13 @@ class ProposalExecutor:
                 chain_id = str(chain)
                 if chain_id not in allowed_positions:
                     raise ProposalValidationError(f"SolubleMPNN design_positions has unknown chain {chain_id!r}")
-                requested = {int(position) - 1 for position in positions}
-                illegal = sorted(requested - allowed_positions[chain_id])
-                if illegal:
-                    raise ProposalValidationError(
-                        f"SolubleMPNN design_positions targets immutable residues {chain_id}:{[p + 1 for p in illegal]}"
-                    )
+                requested = {int(position) - 1 for position in positions} & allowed_positions[chain_id]
                 if requested:
                     selected_positions[chain_id] = sorted(requested)
+            if not selected_positions:
+                raise ProposalValidationError(
+                    "SolubleMPNN design_positions has no mutable residues after intersecting with allowed positions"
+                )
         else:
             selected_positions = {
                 chain: sorted(positions) for chain, positions in allowed_positions.items() if positions
@@ -243,6 +252,13 @@ class ProposalExecutor:
         anchor_mutations = [
             self._parse_llm_mutation(item).model_dump(mode="json") for item in first.get("mutations", [])
         ]
+        for anchor in anchor_mutations:
+            chain_id = str(anchor["chain_id"])
+            pos = int(anchor["position"])
+            if chain_id not in allowed_positions or pos not in allowed_positions[chain_id]:
+                raise ProposalValidationError(
+                    f"SolubleMPNN anchor targets an immutable or unknown residue: {chain_id}:{pos + 1}"
+                )
         result = await self._compute.generate_soluble_mpnn(
             SolubleMPNNRequest(
                 structure_path=context.parent_structure_path,
@@ -349,8 +365,10 @@ class ProposalExecutor:
             }
         elif isinstance(raw, (list, tuple)) and len(raw) == 3:
             payload = {"chain_id": raw[0], "position": raw[1], "to_aa": raw[2]}
+        elif isinstance(raw, (list, tuple)) and len(raw) == 4:
+            payload = {"chain_id": raw[0], "position": raw[1], "from_aa": raw[2], "to_aa": raw[3]}
         else:
-            raise ProposalValidationError("mutations field must contain three-item arrays")
+            raise ProposalValidationError("mutations field must contain three- or four-item arrays")
         try:
             return Mutation.model_validate(payload)
         except Exception as exc:

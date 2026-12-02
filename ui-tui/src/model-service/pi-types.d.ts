@@ -27,6 +27,10 @@ declare module '@earendil-works/pi-agent-core' {
 }
 
 declare module '@earendil-works/pi-coding-agent' {
+  import type { Models, Usage } from '@earendil-works/pi-ai'
+
+  export type ModelRegistry = Pick<Models, 'complete' | 'streamSimple'>
+
   export interface ToolInfo {
     description: string
     name: string
@@ -38,6 +42,7 @@ declare module '@earendil-works/pi-coding-agent' {
     firstKeptEntryId: string
     summary: string
     tokensBefore: number
+    usage?: Usage
   }
 
   /** Only `preparation` is referenced, and only as an opaque handle. */
@@ -45,7 +50,17 @@ declare module '@earendil-works/pi-coding-agent' {
     preparation: unknown
   }
 
-  export function compact(...args: unknown[]): Promise<CompactionResult>
+  export function compact(
+    preparation: unknown,
+    model: unknown,
+    apiKey: string | undefined,
+    headers: unknown,
+    instructions: string | undefined,
+    signal: AbortSignal | undefined,
+    thinking: string | undefined,
+    stream: Models['streamSimple'],
+    env?: Record<string, string>
+  ): Promise<CompactionResult>
   export function convertToLlm(messages: unknown): unknown
   export function serializeConversation(conversation: unknown): string
 }

@@ -48,5 +48,11 @@ def test_local_platform_check(monkeypatch, system, machine, ok):
 
 
 def test_environment_contract_is_read_once():
+    from opendde_harness.cli.compute_assets import source_revisions
+
     assert load_environment() is load_environment()
-    assert load_environment()["platform"] == "linux/amd64"
+    spec = load_environment()
+    assert spec["platform"] == "linux/amd64"
+    assert spec["id"] == "cu128-torch271-opendde-v2"
+    assert spec["image"] == compute_environment.COMPUTE_IMAGE == "aurekaresearch/opendde-harness:v2"
+    assert spec["opendde_revision"] == source_revisions()["OPENDDE_REV"]

@@ -8,7 +8,7 @@ from typing import Generic, TypeVar
 
 from pydantic import BaseModel
 
-from opendde_harness.plugin.protein_design.agents.reflection import ReflectOutput
+from opendde_harness.plugin.protein_design.agents.reflection import ReflectionAdvice
 from opendde_harness.plugin.protein_design.core.contracts import (
     AnalyzeAgentOutput,
     DesignAgentOutput,
@@ -86,7 +86,7 @@ AGENT_PROFILES: dict[AgentRole, AgentProfile[BaseModel]] = {
     AgentRole.REFLECTION: AgentProfile(
         role=AgentRole.REFLECTION,
         system_prompt=REFLECT_SYSTEM_PROMPT,
-        output_schema=ReflectOutput,
+        output_schema=ReflectionAdvice,
         default_skills=(
             "evolutionary-analysis",
             "epitope-analysis",

@@ -109,7 +109,9 @@ class WorkflowConfigLoader:
             "need_atom_confidence",
             "persistent_worker",
             "persistent_worker_timeout_seconds",
+            "post_refold_seeds",
             "recycling_cycles",
+            "rotate_seeds",
             "seeds",
             "subprocess_timeout_seconds",
             "target_msa",
@@ -131,7 +133,17 @@ class WorkflowConfigLoader:
             "unpairedMsaPath",
         }
     )
-    _POST_FILTER_FIELDS = frozenset({"enabled", "top_k"})
+    _POST_FILTER_FIELDS = frozenset(
+        {
+            "enabled",
+            "top_k",
+            "pool_multiplier",
+            "mpnn_survivors_per_parent",
+            "include_parents",
+            "mpnn_temperature",
+            "shortlist_size",
+        }
+    )
     _ANTIBODY_CHAIN_TYPE_ALIASES = {
         "VHH": "VHH",
         "VH": "VH",
@@ -202,17 +214,17 @@ class WorkflowConfigLoader:
         }
         skill_weights, post = WorkflowConfigLoader._parse_design_policy(design)
         mutation_bounds = None
-        if design_type == "minibinder":
+        if design_type == "minibinder" or "num_mutations" in design:
             raw_budget = str(design.get("num_mutations", 1))
             try:
                 limits = [int(part) for part in raw_budget.split("-")]
                 low, high = (limits[0], limits[0]) if len(limits) == 1 else limits
             except (ValueError, IndexError):
                 raise ValueError(
-                    "minibinder num_mutations must be a positive integer or inclusive range such as 1-3"
+                    f"{design_type} num_mutations must be a positive integer or inclusive range such as 1-3"
                 ) from None
             if not 1 <= low <= high <= sum(map(len, mutable_positions.values())):
-                raise ValueError("minibinder mutation budget must fit the mutable positions")
+                raise ValueError(f"{design_type} mutation budget must fit the mutable positions")
             mutation_bounds = (low, high)
         if design.get("parent_fitness_temperature") is not None and any(
             key in design for key in ("parent_fitness_temperature_start", "parent_fitness_temperature_end")
@@ -290,6 +302,15 @@ class WorkflowConfigLoader:
             mutation_count_instruction=f"Use {design.get('num_mutations', 'the configured number of')} {'binder' if design_type == 'minibinder' else 'CDR'} mutations.",
             post_filter_enabled=bool(post.get("enabled", False)),
             post_filter_top_k=int(post.get("top_k", 20)),
+            post_refold_pool_multiplier=int(post.get("pool_multiplier", 2)),
+            post_refold_mpnn_survivors_per_parent=int(post.get("mpnn_survivors_per_parent", 4)),
+            post_refold_include_parents=bool(post.get("include_parents", False)),
+            post_refold_mpnn_temperature=(
+                float(post["mpnn_temperature"]) if post.get("mpnn_temperature") is not None else None
+            ),
+            post_filter_shortlist_size=(
+                int(post["shortlist_size"]) if post.get("shortlist_size") is not None else None
+            ),
         )
 
     @staticmethod
@@ -630,7 +651,20 @@ class WorkflowConfigLoader:
                     "fold.execution_mode: api accepts raw chains and performs MSA remotely; "
                     "local pairedMsaPath/unpairedMsaPath values cannot be uploaded"
                 )
+        from opendde_harness.plugin.protein_design.servers.backends.fold import validate_fold_seeds_spec
+
         fold_options = {key: value for key, value in fold.items() if key != "model"}
+        rotate_seeds = fold_options.get("rotate_seeds", True)
+        if not isinstance(rotate_seeds, bool):
+            raise ValueError("fold.rotate_seeds must be a boolean")
+        fold_options["rotate_seeds"] = rotate_seeds
+        if fold_options.get("seeds") is not None:
+            fold_options["seeds"] = validate_fold_seeds_spec(fold_options["seeds"], field_name="fold.seeds")
+        if fold_options.get("post_refold_seeds") is not None:
+            fold_options["post_refold_seeds"] = validate_fold_seeds_spec(
+                fold_options["post_refold_seeds"],
+                field_name="fold.post_refold_seeds",
+            )
         loss_weights = normalize_loss_weights(design.get("loss_weights"))
         target_hotspots = {
             str(chain_id): list(value.get("hotspots", []))
@@ -763,3 +797,42 @@ class WorkflowConfigLoader:
             else:
                 groups.append([position])
         return groups
+
+
+def evaluation_protocol_id(config: WorkflowConfig) -> str:
+    """Bind memory comparisons to the host evaluator implementation and settings."""
+    import hashlib
+    import json
+
+    from opendde_harness.plugin.protein_design.servers.backends.loss_objective import LOSS_OBJECTIVE_VERSION
+
+    package = Path(__file__).resolve().parents[1]
+    sources = ("core/gate.py", "servers/backends/loss_objective.py", "servers/backends/fold.py")
+    source_hashes = {p: hashlib.sha256((package / p).read_bytes()).hexdigest() for p in sources}
+    # Transport placement is not an evaluation setting and may contain credentials.
+    excluded = {
+        "api_url",
+        "api_key",
+        "token",
+        "api_poll_interval_seconds",
+        "api_request_timeout_seconds",
+        "api_stalled_poll_limit",
+        "api_timeout_seconds",
+        "gpus",
+        "execution_mode",
+    }
+    options = {k: v for k, v in config.fold_options.items() if k not in excluded}
+    identity = dict(
+        version="protein-evaluation-v1",
+        metric=config.objective_key,
+        minimize=config.minimize,
+        loss_version=LOSS_OBJECTIVE_VERSION,
+        fold_backend=config.fold_backend,
+        fold_options=options,
+        quality_check_enabled=config.quality_check_enabled,
+        quality_check_threshold=config.quality_check_threshold,
+        seed=config.seed,
+        source_sha256=source_hashes,
+    )
+    payload = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "protein-eval-" + hashlib.sha256(payload.encode()).hexdigest()[:32]

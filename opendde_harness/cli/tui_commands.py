@@ -435,6 +435,10 @@ async def _run_rpc_server_until_done(
         send_frame=server.send_frame,
     )
 
+    backend_started = False
+    startup = None
+    if agent_loop is not None and agent_loop.backend is not None:
+        agent_loop.pause_extraction_drain()
     serve_task = asyncio.create_task(server.serve_forever())
 
     try:
@@ -463,6 +467,7 @@ async def _run_rpc_server_until_done(
         if agent_loop is not None and agent_loop.backend is not None:
 
             async def _start_backend() -> None:
+                nonlocal backend_started
                 try:
                     await agent_loop.backend.start()  # type: ignore[union-attr]
                 except Exception:
@@ -471,6 +476,9 @@ async def _run_rpc_server_until_done(
                     _logger.exception(
                         "tui: memory backend start failed; continuing with degraded memory path",
                     )
+                    _strip_tty_stream_handlers()
+                    return
+                backend_started = True
                 # Whatever a previous run left owed. The extraction outbox
                 # outlives the process that filled it, so the first thing a live
                 # backend does is take delivery of the turns it missed rather than
@@ -478,7 +486,7 @@ async def _run_rpc_server_until_done(
                 agent_loop.start_extraction_drain()
                 _strip_tty_stream_handlers()
 
-            asyncio.create_task(_start_backend())
+            startup = asyncio.create_task(_start_backend())
 
         await proc_done.wait()
         return True
@@ -494,11 +502,13 @@ async def _run_rpc_server_until_done(
                 await turn_teardown()
             except Exception:
                 pass
-        # Release the embedded index lock so the next process can start.
-        if agent_loop is not None and agent_loop.backend is not None:
+        if startup is not None and not startup.done():
+            startup.cancel()
+            await asyncio.gather(startup, return_exceptions=True)
+        if backend_started:
             try:
                 await agent_loop.drain_backend_stores()
-                await agent_loop.backend.stop()
+                await asyncio.wait_for(agent_loop.backend.stop(), timeout=15)
             except Exception:
                 from loguru import logger as _logger
 

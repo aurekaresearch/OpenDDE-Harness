@@ -86,12 +86,14 @@ class FakeCompute:
         self.jobs: dict[str, dict[str, Any]] = {}
         self.population_updates: list[dict[str, Any]] = []
         self.fold_batches: list[list[dict[str, Any]]] = []
+        self.fold_requests: list[dict[str, Any]] = []
         self._counter = 0
 
     async def submit_fold(self, request: Any) -> JobSubmission:
         self._counter += 1
         job_id = f"job-{self._counter}"
         payload = request.model_dump()
+        self.fold_requests.append(payload)
         self.fold_batches.append(payload["candidates"])
         scored = []
         for index, item in enumerate(payload["candidates"]):
@@ -296,6 +298,39 @@ def test_terminal_refold_pool_marks_children_unrefolded() -> None:
     pool = DesignOrchestrator._terminal_refold_pool([history_record("kept", 1.0, True)], config)
     assert pool[0]["metadata"]["post_refold_success"] is False
     assert pool[0]["metadata"]["chains"] == {"D": BINDER_SEQUENCE}
+
+
+def test_terminal_refold_pool_prefers_diverse_parents_before_filling() -> None:
+    config = make_config(post_filter_top_k=1, post_refold_pool_multiplier=2)
+    dup_a = {**history_record("dup_a", 1.0, True), "sequence": "AAAAAAAAAA"}
+    dup_b = {**history_record("dup_b", 1.1, True), "sequence": "AAAAAAAAAA"}
+    diverse = {**history_record("diverse", 1.5, True), "sequence": "GGGGGGGGGG"}
+    pool = DesignOrchestrator._terminal_refold_pool([dup_a, dup_b, diverse], config)
+    assert [item["candidate_id"] for item in pool] == ["dup_a", "diverse"]
+
+
+def test_epitope_analysis_request_coerces_common_llm_cdr_region_shapes() -> None:
+    from opendde_harness.plugin.protein_design.core.contracts import EpitopeAnalysisRequest
+
+    req1 = EpitopeAnalysisRequest.model_validate(
+        {
+            "structure_path": "/a.cif",
+            "antibody_chains": ["D"],
+            "antigen_chains": ["A"],
+            "cdr_regions": {"H1": [25, 28], "H2": {"start": 49, "end": 51}},
+        }
+    )
+    assert req1.cdr_regions == {"D": {"H1": [25, 26, 27, 28], "H2": [49, 50, 51]}}
+
+    req2 = EpitopeAnalysisRequest.model_validate(
+        {
+            "structure_path": "/a.cif",
+            "antibody_chains": ["D"],
+            "antigen_chains": ["A"],
+            "cdr_regions": {"D": [[25, 27], [49, 50]]},
+        }
+    )
+    assert req2.cdr_regions == {"D": {"CDR1": [25, 26, 27], "CDR2": [49, 50]}}
 
 
 # --- PostFilter fallback --------------------------------------------------------------
@@ -877,14 +912,12 @@ def test_fold_results_visible_before_downstream_failure(tmp_path, monkeypatch, f
     if failure_phase == "quality":
         monkeypatch.setattr(phases, "quality_cycle", fail)
     elif failure_phase == "memory":
-        monkeypatch.setattr(memory, "record", fail)
+        monkeypatch.setattr(memory, "record_native_cycle", fail)
     else:
         monkeypatch.setattr(compute, "update_population", update)
     orchestrator = DesignOrchestrator(compute, memory, phases)
     if failure_phase == "quality":
         monkeypatch.setattr(orchestrator, "_needs_quality_check", lambda *args: True)
-    if failure_phase == "memory":
-        monkeypatch.setattr(orchestrator, "_case_triggers", lambda **kwargs: ["test"])
     with pytest.raises(RuntimeError, match="downstream unavailable"):
         asyncio.run(
             orchestrator.run(
@@ -969,3 +1002,201 @@ def test_post_refold_is_visible_before_pose_and_filter(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "_post_refold_pose_evidence", pose)
     asyncio.run(orchestrator.run("refold", make_config(), stop_event=asyncio.Event(), adjustments={}))
     assert checked == [True]
+
+
+@pytest.mark.asyncio
+async def test_reflection_receives_selected_parent_even_when_child_becomes_best():
+    from unittest.mock import AsyncMock
+
+    orch, _, phases = make_orchestrator()
+    phases.reflect_cycle = AsyncMock(return_value="advice")
+    await orch.run(
+        "parent-test",
+        make_config(cycles=1, candidates_per_cycle=1, minimize=False, reflection_interval=1, post_filter_enabled=False),
+        stop_event=asyncio.Event(),
+        adjustments={},
+    )
+    args = phases.reflect_cycle.await_args.args
+    assert args[3]["candidate_id"] == args[2][0].metadata["parent_id"]
+    assert args[3]["objective"] < args[2][0].objective
+
+
+@pytest.mark.asyncio
+async def test_selected_parent_prompt_and_grounded_feedback():
+    from unittest.mock import AsyncMock
+
+    from opendde_harness.plugin.protein_design.agents.phases import ProteinDesignPhases
+    from opendde_harness.plugin.protein_design.agents.reflection import ReflectionAdvice
+    from opendde_harness.plugin.protein_design.core.contracts import AnalyzeAgentOutput
+
+    config = make_config()
+    parent = make_candidate("selected", 2.0)
+    parent.metrics.update(iptm=0.23, ranking_score=0.37)
+    best = make_candidate("best", 1.6)
+    best.metrics.update(iptm=0.99, ranking_score=0.88)
+    child = make_candidate("child", 1.75)
+    child.metadata["parent_id"] = parent.candidate_id
+    child.metadata["gate_evidence"] = {"total_contacts": 5}
+    analysis = AnalyzeAgentOutput(downstream_header="fixed")
+    session = AsyncMock()
+    phases = ProteinDesignPhases(session, None, DesignMemory(None, agent_id="test"))
+    session.run.side_effect = RuntimeError("captured")
+    with pytest.raises(RuntimeError, match="captured"):
+        await phases.design_cycle(config, 1, analysis, [parent.model_dump()], best)
+    prompt = session.run.await_args.args[1]
+    assert "ipTM=0.23" in prompt and "rank=0.37" in prompt and "0.99" not in prompt
+    session.run.side_effect = None
+    section = {"available": False, "summary": "unavailable"}
+    session.run.return_value = ReflectionAdvice(
+        **{
+            k: section
+            for k in (
+                "sequence_plausibility",
+                "developability",
+                "search_trajectory_analysis",
+                "evolutionary_tree_analysis",
+            )
+        }
+    )
+    result = await phases.reflect_cycle(config, 1, [child], parent, analysis, None)
+    prompt = session.run.await_args.args[1]
+    assert "parent_id: selected" in prompt and "parent_ranking_score: 0.37" in prompt
+    assert result.candidates[0]["objective_improvement"] == 0.25
+    assert result.candidates[0]["gate_evidence"]["total_contacts"] == 5
+    assert '"total_contacts":5' in result.to_design_directives()
+    assert "H-bond=0" not in result.to_design_directives()
+
+
+def test_reflection_advice_enforces_list_bounds():
+    from pydantic import ValidationError
+
+    from opendde_harness.plugin.protein_design.agents.reflection import ReflectionAdvice
+
+    section = {"available": True, "summary": "ok", "evidence": ["e1", "e2", "e3", "e4"], "constraints": ["c1", "c2"]}
+    pattern = {
+        "cdr": "H3",
+        "mechanism": "packing",
+        "candidate_ids": ["c1"],
+        "mutations": ["A100Y"],
+        "metric_evidence": ["iptm +0.05"],
+        "rationale": "better interface packing",
+    }
+    base = {
+        "successful_patterns": [pattern] * 3,
+        "failure_patterns": [pattern] * 3,
+        "sequence_plausibility": section,
+        "developability": section,
+        "search_trajectory_analysis": section,
+        "evolutionary_tree_analysis": section,
+    }
+    advice = ReflectionAdvice.model_validate(base)
+    assert len(advice.failure_patterns) == 3
+    with pytest.raises(ValidationError):
+        ReflectionAdvice.model_validate({**base, "failure_patterns": [pattern] * 4})
+    with pytest.raises(ValidationError):
+        ReflectionAdvice.model_validate(
+            {**base, "developability": {**section, "constraints": ["c1", "c2", "c3", "c4", "c5"]}}
+        )
+
+
+def test_orchestrator_rotates_fold_seeds_across_cycles_and_holds_out_post_refold_seeds(monkeypatch):
+    from opendde_harness.plugin.protein_design.core import orchestrator as module
+
+    async def prepare(_compute, candidates, *_args):
+        for item in candidates:
+            item.metadata["post_mpnn_selected"] = True
+        return candidates
+
+    monkeypatch.setattr(module, "prepare_post_mpnn", prepare)
+
+    def run_once():
+        orch, compute, _ = make_orchestrator()
+        snapshot = asyncio.run(
+            orch.run(
+                "seed-rotation",
+                make_config(
+                    cycles=3,
+                    seed=77,
+                    fold_options={"seeds": [973520]},
+                    post_filter_enabled=True,
+                ),
+                stop_event=asyncio.Event(),
+                adjustments={},
+            )
+        )
+        return snapshot, [req["options"]["seeds"] for req in compute.fold_requests]
+
+    snap1, seeds1 = run_once()
+    snap2, seeds2 = run_once()
+
+    # Deterministic across identical runs: [initial, cycle0, cycle1, cycle2, post_refold].
+    assert seeds1 == seeds2
+    assert len(seeds1) == 5
+    assert seeds1[0] == [973520]
+    flat = [item[0] for item in seeds1]
+    assert len(set(flat)) == 5
+    assert snap1.final_selection["post_refold_seeds"] == seeds1[-1]
+
+
+def test_orchestrator_retry_reuses_cycle_seed_and_honors_fixed_and_explicit_post_refold_seeds(monkeypatch):
+    from opendde_harness.plugin.protein_design.core import orchestrator as module
+
+    async def prepare(_compute, candidates, *_args):
+        for item in candidates:
+            item.metadata["post_mpnn_selected"] = True
+        return candidates
+
+    monkeypatch.setattr(module, "prepare_post_mpnn", prepare)
+
+    # 1. Transient failure in cycle 0 retries with the exact same rotated seed.
+    orch, compute, phases = make_orchestrator()
+    original_submit = compute.submit_fold
+    failed_once = [False]
+
+    async def flaky_submit(request):
+        if len(compute.fold_requests) == 1 and not failed_once[0]:
+            failed_once[0] = True
+            compute.fold_requests.append(request.model_dump())
+            raise RuntimeError("transient fold error")
+        return await original_submit(request)
+
+    monkeypatch.setattr(compute, "submit_fold", flaky_submit)
+    asyncio.run(
+        orch.run(
+            "retry-seed",
+            make_config(
+                cycles=2,
+                cycle_retry_limit=1,
+                skip_failed_cycles=False,
+                fold_options={"seeds": [973520]},
+                post_filter_enabled=False,
+            ),
+            stop_event=asyncio.Event(),
+            adjustments={},
+        )
+    )
+    retry_seeds = [req["options"]["seeds"] for req in compute.fold_requests]
+    # [initial, cycle0_attempt0, cycle0_attempt1, cycle1]
+    assert len(retry_seeds) == 4
+    assert retry_seeds[0] == [973520]
+    assert retry_seeds[1] == retry_seeds[2]
+    assert retry_seeds[1] != [973520]
+    assert retry_seeds[3] != retry_seeds[1]
+
+    # 2. rotate_seeds=False keeps fixed search seeds while honoring explicit post_refold_seeds.
+    orch_fixed, compute_fixed, _ = make_orchestrator()
+    snap_fixed = asyncio.run(
+        orch_fixed.run(
+            "fixed-with-post-seeds",
+            make_config(
+                cycles=2,
+                fold_options={"seeds": [973520], "rotate_seeds": False, "post_refold_seeds": [777, 888]},
+                post_filter_enabled=True,
+            ),
+            stop_event=asyncio.Event(),
+            adjustments={},
+        )
+    )
+    fixed_seeds = [req["options"]["seeds"] for req in compute_fixed.fold_requests]
+    assert fixed_seeds == [[973520], [973520], [973520], [777, 888]]
+    assert snap_fixed.final_selection["post_refold_seeds"] == [777, 888]

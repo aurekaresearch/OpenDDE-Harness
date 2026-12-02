@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import fields
@@ -35,6 +36,7 @@ from opendde_harness.plugin.protein_design.core.external import (
     unavailable_payload,
 )
 from opendde_harness.plugin.protein_design.core.search_history import normalize_search_candidate
+from opendde_harness.plugin.protein_design.servers.backends.plip_command import plip_health
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +130,7 @@ def _shares_gpu(left: frozenset[int] | None, right: frozenset[int] | None) -> bo
 
 def _probe_local_fold_import(code_dir: Path) -> tuple[bool, str | None]:
     worker = Path(__file__).with_name("backends") / "persistent_inference_worker.py"
-    python = sys.executable
+    python = os.environ.get("STRUCTPRED_OPENDDE_PYTHON", sys.executable)
     environment = dict(os.environ)
     environment["PYTHONPATH"] = os.pathsep.join(
         part for part in (str(code_dir), environment.get("PYTHONPATH", "")) if part
@@ -194,6 +196,8 @@ class PythonProteinDesignHarness:
         self._populations: dict[Path, list[dict[str, Any]]] = {}
         self._histories: dict[Path, list[dict[str, Any]]] = {}
         self._backend_probe_cache: dict[tuple[str, str], tuple[bool, str | None]] = {}
+        self._plip_probe_lock = threading.Lock()
+        self._plip_ready_until = 0.0
         self._cache_lock = threading.RLock()
         self._population_locks: dict[Path, threading.RLock] = {}
 
@@ -381,7 +385,7 @@ class PythonProteinDesignHarness:
         tools = {
             "esm2": {"required": True, "ready": _asset_group_ready(asset_groups["esm2"])},
             "soluble_mpnn": {"required": True, "ready": _asset_group_ready(asset_groups["soluble_mpnn"])},
-            "plip": {"required": True, "ready": shutil.which(os.environ.get("PLIP_COMMAND", "plipcmd.py")) is not None},
+            "plip": self._plip_health(),
             "foldmason": {"required": True, "ready": shutil.which("foldmason") is not None},
             "protrek": {
                 "required": False,
@@ -427,6 +431,16 @@ class PythonProteinDesignHarness:
             },
             "gpu": _probe_gpus(),
         }
+
+    def _plip_health(self) -> dict[str, bool | str]:
+        # A cold Open Babel import can outlast a health poll. Share that probe across callers.
+        with self._plip_probe_lock:
+            if time.monotonic() < self._plip_ready_until:
+                return {"required": True, "ready": True}
+            result = plip_health()
+            if result["ready"]:
+                self._plip_ready_until = time.monotonic() + 60
+            return result
 
     def _cached_backend_import_probe(
         self,
@@ -524,6 +538,7 @@ class PythonProteinDesignHarness:
             FoldConfig,
             StructurePredictor,
             normalize_execution_mode,
+            resolve_fold_seeds,
         )
 
         options = dict(payload.get("options") or {})
@@ -538,7 +553,7 @@ class PythonProteinDesignHarness:
             status = checkpoint_status(checkpoint, kind)
             if not status["ready"]:
                 raise ValueError(
-                    f"{kind} checkpoint {checkpoint}: {status['error']}; run ddeharness compute prepare --mode local --design-mode {kind}"
+                    f"{kind} checkpoint {checkpoint}: {status['error']}; run ddeharness compute prepare --mode local"
                 )
             options["checkpoint_path"] = str(checkpoint)
         task_output = self._task_output_path(payload)
@@ -548,6 +563,7 @@ class PythonProteinDesignHarness:
         options.setdefault("output_dir", str(task_output))
         allowed = {item.name for item in fields(FoldConfig)}
         config_values = {key: value for key, value in options.items() if key in allowed}
+        resolved_seeds = resolve_fold_seeds(config_values.get("seeds"))
         objective_key = str(options.get("objective_key", "iptm")).lower()
         if (
             options["execution_mode"] == "api"
@@ -555,11 +571,12 @@ class PythonProteinDesignHarness:
             and options.get("need_atom_confidence") is False
         ):
             raise ValueError("API loss optimization requires need_atom_confidence: true")
-        # Output paths identify jobs, not model configurations.  Keeping them in
-        # the cache key loaded one resident model per task and retained every old
-        # model on GPU.  A compute service owns one compatible resident predictor;
-        # a changed scientific/backend config replaces it explicitly.
-        cache_values = {key: value for key, value in config_values.items() if key != "output_dir"}
+        # Output paths identify jobs and seeds vary per cycle/refold, not model
+        # weights.  Keeping either in the cache key evicted and reloaded the
+        # resident GPU worker between batches.  A compute service owns one
+        # compatible resident predictor; a changed scientific/backend config
+        # replaces it explicitly.
+        cache_values = {key: value for key, value in config_values.items() if key not in {"output_dir", "seeds"}}
         cache_key = json.dumps(cache_values, sort_keys=True, default=str)
         devices = _fold_devices(config_values.get("gpus"))
         with self._cache_lock:
@@ -572,7 +589,7 @@ class PythonProteinDesignHarness:
                     self._predictor_devices.pop(key, None)
                     if callable(close):
                         close()
-                predictor = StructurePredictor(FoldConfig(**config_values))
+                predictor = StructurePredictor(FoldConfig(**{**config_values, "seeds": resolved_seeds}))
                 self._predictors[cache_key] = predictor
                 self._predictor_devices[cache_key] = devices
         raw_candidates = payload.get("candidates") or []
@@ -589,7 +606,15 @@ class PythonProteinDesignHarness:
             fold_output = fold_output / f"gpu_{int(options['parallel_gpu_index'])}"
         if options.get("post_refold"):
             fold_output = task_output / "post_refold" / uuid.uuid4().hex
-        results = predictor.predict_batch(sequences, output_dir=fold_output)
+        timeout_option = (
+            "persistent_worker_timeout_seconds"
+            if config_values.get("persistent_worker", FoldConfig.persistent_worker)
+            else "subprocess_timeout_seconds"
+        )
+        predict_kwargs: dict[str, Any] = {"output_dir": fold_output, "seeds": resolved_seeds}
+        if options.get("post_refold") and options["execution_mode"] != "api" and timeout_option not in options:
+            predict_kwargs["progress_based_wait"] = True
+        results = predictor.predict_batch(sequences, **predict_kwargs)
         if len(results) != len(raw_candidates):
             raise RuntimeError(f"OpenDDE returned {len(results)} results for {len(raw_candidates)} candidates")
         candidates = []
@@ -598,6 +623,7 @@ class PythonProteinDesignHarness:
             result_data = self._jsonable(result.to_dict())
             source_metadata = dict(source.get("metadata") or {})
             source_metadata["design_type"] = options.get("design_type", "antibody")
+            source_metadata["fold_seeds"] = list(resolved_seeds)
             for key in ("parent_id", "skill_id", "status"):
                 if source.get(key) is not None:
                     source_metadata.setdefault(key, source[key])
@@ -921,7 +947,9 @@ class PythonProteinDesignHarness:
             position = int(raw.get("position", raw.get("pos", -1)))
             to_aa = str(raw.get("to_aa") or raw.get("aa") or "").upper()
             if chain_id not in parent_chains or position not in mutable_by_chain.get(chain_id, set()):
-                raise ValueError(f"SolubleMPNN anchor targets an immutable or unknown residue: {chain_id}:{position}")
+                raise ValueError(
+                    f"SolubleMPNN anchor targets an immutable or unknown residue: {chain_id}:{position + 1}"
+                )
             if to_aa not in CANONICAL_AMINO_ACIDS:
                 raise ValueError(f"SolubleMPNN anchor has invalid amino acid: {to_aa!r}")
             anchors_by_chain.setdefault(chain_id, []).append(
@@ -1019,7 +1047,8 @@ class PythonProteinDesignHarness:
                         "soluble_mpnn_scores": scores,
                         "soluble_mpnn_seqids": seqids,
                         "design_positions": {
-                            chain: spec["designable_positions"] for chain, spec in chain_specs.items()
+                            chain: [position + 1 for position in spec["designable_positions"]]
+                            for chain, spec in chain_specs.items()
                         },
                     },
                 }

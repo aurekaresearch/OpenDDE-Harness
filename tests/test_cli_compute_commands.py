@@ -36,7 +36,7 @@ def test_prepare_uses_configured_mode_and_weights_root(app, prepared, monkeypatc
                         "fold_defaults": {"execution_mode": "local"},
                         "compute_docker": {
                             "weights_dir": str(tmp_path),
-                            "opendde_checkpoint": str(tmp_path / "checkpoint/opendde_abag.pt"),
+                            "opendde_checkpoint": str(tmp_path / "checkpoint/opendde_v2.pt"),
                         },
                     }
                 }
@@ -46,7 +46,7 @@ def test_prepare_uses_configured_mode_and_weights_root(app, prepared, monkeypatc
     result = CliRunner().invoke(app, ["compute", "prepare", "--download-workers", "3"])
     assert result.exit_code == 0, result.output
     (root, checkpoint, state_file), kwargs = prepared["assets"]
-    assert root == tmp_path.resolve() and checkpoint == "opendde_abag.pt"
+    assert root == tmp_path.resolve() and checkpoint == "opendde_v2.pt"
     assert state_file == compute_assets.asset_state_path()
     assert kwargs == {
         "download_workers": 3,
@@ -63,7 +63,7 @@ def test_prepare_uses_configured_mode_and_weights_root(app, prepared, monkeypatc
 
 @pytest.mark.parametrize(
     "mode,checkpoint,count",
-    [("antibody", "opendde_abag.pt", 1), ("minibinder", "opendde.pt", 1), ("both", "opendde_abag.pt", 2)],
+    [("antibody", "opendde_v2.pt", 1), ("minibinder", "opendde_v2.pt", 1), ("both", "opendde_v2.pt", 2)],
 )
 def test_prepare_design_modes(app, prepared, monkeypatch, mode, checkpoint, count):
     monkeypatch.setattr(onboard_commands, "_load_raw_config", lambda: {})
@@ -84,7 +84,7 @@ def test_prepare_defaults_to_api_mode_without_configuration(app, prepared, monke
 
 def test_checkpoint_is_reported_as_ignored_in_api_mode(app, prepared, monkeypatch, tmp_path):
     monkeypatch.setattr(onboard_commands, "_load_raw_config", lambda: {})
-    result = CliRunner().invoke(app, ["compute", "prepare", "--root", str(tmp_path), "--checkpoint", "opendde_abag.pt"])
+    result = CliRunner().invoke(app, ["compute", "prepare", "--root", str(tmp_path), "--checkpoint", "opendde_v2.pt"])
     assert result.exit_code == 0, result.output
     assert "--checkpoint is ignored in api mode" in result.output
 

@@ -18,11 +18,6 @@ from loguru import logger
 from opendde_harness.config._fields import write_json_atomic
 from opendde_harness.config.loader import get_config_path, read_raw_or_raise
 
-# Default long-term memory server endpoint, seeded into a fresh config's
-# plugins.config["long-term-memory"]. Kept in sync with
-# opendde_harness.plugin.memory.longterm._server.DEFAULT_MEMORY_BASE_URL.
-_DEFAULT_MEMORY_BASE_URL = "http://localhost:18791"
-
 
 def set_skill_blocked(
     name: str,
@@ -137,20 +132,8 @@ def init_extension_block_defaults(*, config_path: Path | None = None) -> None:
     Called once by the onboarding bootstrap so a new config shows these knobs
     at their schema defaults — discoverable and editable without reading the
     source. Each field is only written when absent (``setdefault``), so this is
-    idempotent and never clobbers a value the user (or an earlier wizard step)
-    already set. ``memory.backend`` is seeded to its schema default
-    (the bundled long-term backend); a fresh install with no memory models configured degrades
-    gracefully (empty recall + a warning, never a crash), and the wizard's
-    Step 4 / skip-guard resolve it back to ``None`` when memory is opted out or
-    left unconfigured.
-
-    Defaults are pulled from the Pydantic models so this seed can't drift from
-    the schema, with two deliberate onboard-time overrides:
-      - ``plugins.config["long-term-memory"]`` is seeded with only ``base_url`` so
-        the block is never empty and the user can see/edit it. Identity
-        (``user_id`` / ``agent_id``) is deliberately NOT duplicated here — it
-        comes from ``memory.userId`` / ``memory.agentId`` via the host's
-        ``ServiceLocator`` at plugin activation time.
+    idempotent. Protea uses the host's user and agent identities. Its archive
+    is selected by the workspace and the configured project ID.
 
     Key casing follows each block's convention: ``memory`` / ``skillForge`` use
     camelCase (the file-level alias); ``plugins.config`` is a verbatim
@@ -173,10 +156,7 @@ def init_extension_block_defaults(*, config_path: Path | None = None) -> None:
     # snake_case keys: plugins.config is handed to the plugin factory verbatim.
     # Identity is not seeded here — it comes from ServiceLocator, sourced from
     # memory.userId / memory.agentId at plugin activation, not duplicated.
-    plugins.setdefault("config", {}).setdefault(
-        "long-term-memory",
-        {"base_url": _DEFAULT_MEMORY_BASE_URL},
-    )
+    plugins.setdefault("config", {}).setdefault("protea", {"project_id": "default"})
 
     router_defaults = SkillForgeRouterConfig()
     skill_forge = data.setdefault("skillForge", {})
@@ -221,11 +201,7 @@ def set_memory_backend(
 ) -> str | None:
     """Patch ``memory.backend`` on the on-disk config. Returns previous value.
 
-    ``"longterm"`` enables the bundled long-term memory backend; ``None``
-    disables backend-driven memory entirely -- there is no second backend to
-    fall back to, so recall and storage simply stop happening. The onboarding
-    wizard's memory step writes the model sections to the memory root's config
-    toml and flips this flag here.
+    The onboard wizard selects the embedded Protea backend or the off sentinel.
     """
     path = config_path or get_config_path()
     data = read_raw_or_raise(path)

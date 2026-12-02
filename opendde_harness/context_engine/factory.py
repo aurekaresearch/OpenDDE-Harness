@@ -162,6 +162,7 @@ def _build_router(
         memory_source = MemorySkillSource(
             backend=backend,
             agent_id=memory_config.agent_id,
+            memory_type="agent_skill" if callable(getattr(type(backend), "recall_skills", None)) else None,
         )
         if "memory" in weights:
             memory_source.weight = float(weights["memory"])

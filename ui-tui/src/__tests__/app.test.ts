@@ -7,7 +7,7 @@ import { stripTerminalSequences, TuiMainScreen } from '@earendil-works/pi-tui'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { HarnessApp } from '../app.js'
 import { ToolExecution } from '../components/toolExecution.js'
@@ -1602,6 +1602,40 @@ describe('the editor slot', () => {
     expires_at: Math.floor(Date.now() / 1000) + 30,
     tool_call_id: 'tool-1',
     turn_id: 't1'
+  })
+
+  it('reports the waiting prompt, resumes the underlying turn and clears status on exit', async () => {
+    const { app, terminal, transport } = build({ 'clarify.respond': { ok: true } })
+    const report = vi.spyOn(terminal, 'setProgramStatus')
+
+    await app.boot()
+    await app.submit('first')
+    transport.emit({ type: 'message.start', payload: { turn_id: 't1' } })
+    expect(report).toHaveBeenLastCalledWith({ app: 'opendde', state: 'working' })
+
+    app.handleNotification('approval.request', approval())
+    app.handleNotification('clarify.request', {
+      conversation_id: 'tui:abc',
+      request_id: 'q1',
+      question: 'Which?',
+      choices: []
+    })
+    expect(report).toHaveBeenLastCalledWith({ app: 'opendde', kind: 'permission', state: 'blocked' })
+    app.handleNotification('approval.closed', { approval_id: 'a1', conversation_id: 'tui:abc', reason: 'deny' })
+    expect(report).toHaveBeenLastCalledWith({ app: 'opendde', kind: 'question', state: 'blocked' })
+    terminal.onInput?.('\x1b')
+    await tick()
+    expect(report).toHaveBeenLastCalledWith({ app: 'opendde', state: 'working' })
+
+    transport.emit({ type: 'message.complete', payload: { turn_id: 't1', usage: {} } })
+    expect(report).toHaveBeenLastCalledWith({ app: 'opendde', state: 'done' })
+
+    await app.submit('/login')
+    expect(report).toHaveBeenLastCalledWith({ app: 'opendde', kind: 'auth', state: 'blocked' })
+    app.onDisconnect()
+    expect(report).toHaveBeenLastCalledWith({ app: 'opendde', state: 'error' })
+    terminal.onInput?.('\x04')
+    expect(report).toHaveBeenLastCalledWith({ state: 'clear' })
   })
 
   it('holds a queued message while a prompt is up, and sends it afterwards', async () => {

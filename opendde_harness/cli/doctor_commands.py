@@ -26,7 +26,7 @@ from rich.console import Console
 
 from opendde_harness import __logo__, __version__
 from opendde_harness.cli._helpers import print_probe_troubleshooting, send_probe
-from opendde_harness.plugin.memory.longterm.doctor import MemoryInfo, render_memory
+from opendde_harness.plugin.memory.protea.doctor import MemoryInfo, render_memory
 
 if TYPE_CHECKING:
     from opendde_harness.config.opendde_harness import OpenDDEHarnessConfig
@@ -256,7 +256,7 @@ def _probe_memory(config: "OpenDDEHarnessConfig") -> MemoryInfo:
     This one talks to localhost, which is cheap enough to run unconditionally --
     unlike ``--probe``, it spends no tokens and reaches no third party.
     """
-    from opendde_harness.plugin.memory.longterm.doctor import probe_memory
+    from opendde_harness.plugin.memory.protea.doctor import probe_memory
 
     return probe_memory(config)
 

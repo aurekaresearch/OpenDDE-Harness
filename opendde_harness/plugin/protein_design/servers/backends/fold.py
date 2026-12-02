@@ -40,7 +40,7 @@ NVIDIA_SMI_EXECUTABLE = shutil.which("nvidia-smi") or "/usr/bin/nvidia-smi"
 DOCKER_CONTROL_TIMEOUT_SECONDS = 30
 
 OPENDDE_BACKEND = "opendde"
-DEFAULT_OPENDDE_MODEL_NAME = "opendde_v1"
+DEFAULT_OPENDDE_MODEL_NAME = "opendde_v2"
 OPENDDE_CHECKPOINT_CONTAINER_DIR = "/workspace/opendde_checkpoint"
 LOCAL_FOLD_EXECUTION_MODE = "local"
 API_FOLD_EXECUTION_MODE = "api"
@@ -48,6 +48,10 @@ API_FOLD_EXECUTION_MODE = "api"
 _ACTIVE_PREDICTORS: weakref.WeakSet[Any] = weakref.WeakSet()
 _PREVIOUS_SIGNAL_HANDLERS: Dict[int, Any] = {}
 _SIGNAL_HANDLERS_INSTALLED = False
+
+
+_MAX_INFERENCE_SEED = 2**32 - 1
+_ROTATED_SEED_UPPER = 2**31 - 1
 
 
 def normalize_execution_mode(execution_mode: Optional[str]) -> str:
@@ -58,18 +62,164 @@ def normalize_execution_mode(execution_mode: Optional[str]) -> str:
     return mode
 
 
-def resolve_fold_seeds(seeds: Optional[List[Union[int, str]]]) -> List[int]:
-    """Resolve symbolic and numeric seed values before invoking a backend."""
-    resolved = []
-    for seed in seeds or [42]:
-        if isinstance(seed, str) and seed.strip().lower() == "random":
-            resolved.append(random.randint(1, 999999))
+def _is_random_seed_token(seed: Any) -> bool:
+    return isinstance(seed, str) and seed.strip().lower() == "random"
+
+
+def _parse_concrete_seed(seed: Any, *, field_name: str = "folding seed") -> int:
+    if isinstance(seed, bool):
+        raise ValueError(f"Invalid {field_name}: {seed!r}")
+    if isinstance(seed, int):
+        parsed = seed
+    elif isinstance(seed, str) and seed.strip().isdecimal():
+        parsed = int(seed.strip())
+    else:
+        raise ValueError(f"Invalid {field_name}: {seed!r}")
+    if not 0 <= parsed <= _MAX_INFERENCE_SEED:
+        raise ValueError(f"{field_name} must be in [0, {_MAX_INFERENCE_SEED}]; got {parsed}")
+    return parsed
+
+
+def validate_fold_seeds_spec(
+    seeds: Any,
+    *,
+    field_name: str = "fold.seeds",
+) -> List[Union[int, str]]:
+    """Validate YAML/API fold seed specs while preserving symbolic 'random' entries."""
+    if not isinstance(seeds, (list, tuple)) or not seeds:
+        raise ValueError(f"{field_name} must be a non-empty list of integers or 'random'")
+    normalized: List[Union[int, str]] = []
+    for seed in seeds:
+        if _is_random_seed_token(seed):
+            normalized.append("random")
             continue
-        try:
-            resolved.append(int(seed))
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid folding seed: {seed!r}") from exc
+        normalized.append(_parse_concrete_seed(seed, field_name=field_name))
+    return normalized
+
+
+def _draw_unique_random_seed(used: set[int]) -> int:
+    for _ in range(10_000):
+        candidate = random.randint(1, 999999)
+        if candidate not in used:
+            return candidate
+    candidate = 1
+    while candidate in used:
+        candidate += 1
+    return candidate
+
+
+def _derive_deterministic_seed(
+    *,
+    task_seed: int,
+    anchors: List[int],
+    phase: str,
+    cycle: Optional[int],
+    slot: int,
+    avoid: set[int],
+) -> int:
+    anchor_text = ",".join(str(seed) for seed in anchors)
+    attempt = 0
+    while True:
+        payload = f"opendde-fold-seed-v1|task={task_seed}|base={anchor_text}|phase={phase}|cycle={cycle}|slot={slot}|attempt={attempt}"
+        digest = hashlib.sha256(payload.encode("utf-8")).digest()
+        candidate = 1 + (int.from_bytes(digest[:8], "big") % _ROTATED_SEED_UPPER)
+        if candidate not in avoid:
+            return candidate
+        attempt += 1
+
+
+def resolve_fold_seeds(
+    seeds: Optional[List[Union[int, str]]],
+    *,
+    avoid: Optional[set[int]] = None,
+) -> List[int]:
+    """Resolve symbolic and numeric seed values before invoking a backend."""
+    raw = list(seeds) if seeds else [42]
+    resolved: List[int] = []
+    seen: set[int] = set()
+    blocked: set[int] = set(avoid or ())
+    for seed in raw:
+        if _is_random_seed_token(seed):
+            value = _draw_unique_random_seed(seen | blocked)
+            seen.add(value)
+            resolved.append(value)
+            continue
+        parsed = _parse_concrete_seed(seed)
+        if parsed not in seen:
+            seen.add(parsed)
+            resolved.append(parsed)
     return resolved
+
+
+def derive_fold_seeds(
+    base_seeds: Optional[List[Union[int, str]]],
+    *,
+    task_seed: int = 42,
+    cycle: Optional[int] = None,
+    phase: str = "search",
+    rotate: bool = True,
+    avoid: Optional[set[int]] = None,
+) -> List[int]:
+    """Derive concrete per-cycle or held-out post-refold seeds to prevent seed overfitting.
+
+    - ``phase="initial"`` keeps configured concrete seeds as the baseline anchor.
+    - ``phase="search"`` and ``phase="post_refold"`` deterministically rotate concrete
+      seeds away from the baseline and all previously used seeds when ``rotate=True``.
+    - Explicit ``"random"`` entries always draw fresh non-overlapping random seeds.
+    """
+    raw = list(base_seeds) if base_seeds else [42]
+    has_random = any(_is_random_seed_token(seed) for seed in raw)
+    if not has_random:
+        anchors = resolve_fold_seeds(raw)
+        if not rotate or phase == "initial":
+            return list(anchors)
+        blocked = set(avoid or ()) | set(anchors)
+        derived: List[int] = []
+        for slot in range(len(anchors)):
+            value = _derive_deterministic_seed(
+                task_seed=int(task_seed),
+                anchors=anchors,
+                phase=phase,
+                cycle=cycle,
+                slot=slot,
+                avoid=blocked,
+            )
+            blocked.add(value)
+            derived.append(value)
+        return derived
+
+    concrete_anchors = [_parse_concrete_seed(seed) for seed in raw if not _is_random_seed_token(seed)]
+    blocked = set(avoid or ())
+    if rotate and phase != "initial":
+        blocked |= set(concrete_anchors)
+    derived = []
+    seen: set[int] = set()
+    for slot, seed in enumerate(raw):
+        if _is_random_seed_token(seed):
+            value = _draw_unique_random_seed(blocked | seen)
+            seen.add(value)
+            blocked.add(value)
+            derived.append(value)
+            continue
+        parsed = _parse_concrete_seed(seed)
+        if not rotate or phase == "initial":
+            if parsed not in seen:
+                seen.add(parsed)
+                blocked.add(parsed)
+                derived.append(parsed)
+            continue
+        value = _derive_deterministic_seed(
+            task_seed=int(task_seed),
+            anchors=concrete_anchors or [42],
+            phase=phase,
+            cycle=cycle,
+            slot=slot,
+            avoid=blocked | seen,
+        )
+        seen.add(value)
+        blocked.add(value)
+        derived.append(value)
+    return derived
 
 
 def _close_active_predictors() -> None:
@@ -127,6 +277,7 @@ class FoldResult:
     loglikelihood: float = 0.0
     backend: str = "unknown"
     run_dir: Optional[Path] = None
+    seeds: List[int] = field(default_factory=list)
     success: bool = True
     error: Optional[str] = None
 
@@ -145,6 +296,7 @@ class FoldResult:
             "loglikelihood": self.loglikelihood,
             "backend": self.backend,
             "run_dir": self.run_dir,
+            "seeds": list(self.seeds),
             "success": self.success,
             "error": self.error,
         }
@@ -206,6 +358,8 @@ class FoldConfig:
         self.seeds = resolve_fold_seeds(self.seeds)
         mode = normalize_execution_mode(self.execution_mode)
         self.execution_mode = mode
+        if mode != API_FOLD_EXECUTION_MODE and self.cp_degree > 1:
+            raise ValueError("OpenDDE v2 RC supports job sharding only. Set fold.cp_degree=1 for built-in folding.")
         self.device = str(self.device or os.environ.get("OPENDDE_HARNESS_COMPUTE_DEVICE", "auto")).strip().lower()
         if mode != API_FOLD_EXECUTION_MODE and str(self.gpus).strip() == "none":
             if self.device.startswith("cuda"):
@@ -233,11 +387,28 @@ class FoldConfig:
                 raise ValueError("fold.api_stalled_poll_limit must be at least one")
 
 
+class _BatchProgress:
+    """Renew a terminal batch's wait when OpenDDE publishes new seed outputs."""
+
+    def __init__(self, run_dir: Path):
+        self.output = run_dir / "output"
+        self.completed = 0
+
+    def advanced(self) -> bool:
+        # The RC publishes each input/seed predictions directory by atomic rename.
+        completed = sum(1 for path in self.output.glob("*/seed_*/predictions") if path.is_dir())
+        if completed <= self.completed:
+            return False
+        self.completed = completed
+        logger.info("Terminal refold published %d seed outputs; extending batch wait", completed)
+        return True
+
+
 class StructurePredictor:
     """Run OpenDDE structure predictions through the configured execution mode."""
 
     IMAGE_ENV_VAR = "STRUCTPRED_IMAGE_OPENDDE"
-    DEFAULT_IMAGE = "opendde:latest"
+    DEFAULT_IMAGE = "opendde:py314"
 
     def __init__(self, config: FoldConfig):
         """
@@ -321,11 +492,11 @@ class StructurePredictor:
 
     def _get_opendde_checkpoint_args(self) -> tuple[Optional[str], List[str]]:
         """Return container checkpoint path and Docker mount args for OpenDDE."""
-        checkpoint_path = self.config.checkpoint_path or os.environ.get("STRUCTPRED_OPENDDE_CHECKPOINT_PATH")
-        if not checkpoint_path:
-            return None, []
+        from opendde_harness.plugin.protein_design.core.asset_paths import resolve_checkpoint
 
-        host_path = Path(checkpoint_path).expanduser().resolve()
+        host_path = resolve_checkpoint(explicit=self.config.checkpoint_path).resolve()
+        if host_path.name in {"opendde_abag.pt", "opendde.pt"}:
+            raise RuntimeError("The built-in folding model requires the OpenDDE v2 checkpoint")
         if not host_path.is_file():
             raise RuntimeError(
                 f"OpenDDE checkpoint does not exist: {host_path}. "
@@ -339,10 +510,7 @@ class StructurePredictor:
         return container_path, ["-v", f"{host_path}:{container_path}:ro"]
 
     def _get_opendde_model_name(self) -> str:
-        """Return OpenDDE model config name, allowing checkpoint-specific overrides."""
-        model_name = os.environ.get("STRUCTPRED_OPENDDE_MODEL_NAME", "").strip()
-        if model_name:
-            return model_name
+        """Use the configuration that matches the bundled RC checkpoint."""
         return DEFAULT_OPENDDE_MODEL_NAME
 
     def _get_image(self) -> str:
@@ -356,6 +524,9 @@ class StructurePredictor:
         sequences_list: List[Dict[str, Any]],
         output_dir: Optional[Path] = None,
         dry_run: bool = False,
+        *,
+        progress_based_wait: bool = False,
+        seeds: Optional[List[Union[int, str]]] = None,
     ) -> List[FoldResult]:
         """
         Run batch structure prediction for multiple sequences.
@@ -364,6 +535,8 @@ class StructurePredictor:
             sequences_list: List of sequence dictionaries, each with chain IDs as keys
             output_dir: Output directory for prediction results
             dry_run: If True, prepare inputs but don't execute Docker
+            seeds: Optional per-batch model seeds overriding FoldConfig.seeds without
+                reloading persistent workers
 
         Returns:
             List of FoldResult objects, one per input
@@ -373,7 +546,14 @@ class StructurePredictor:
             output_dir = base_dir / "fold"
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
-        return self._predict_batch_opendde(sequences_list, output_dir, dry_run)
+        active_seeds = resolve_fold_seeds(seeds) if seeds is not None else list(self.config.seeds)
+        return self._predict_batch_opendde(
+            sequences_list,
+            output_dir,
+            dry_run,
+            progress_based_wait=progress_based_wait,
+            seeds=active_seeds,
+        )
 
     def _uses_persistent_worker(self) -> bool:
         """Return whether this backend can reuse a resident multi-GPU model."""
@@ -694,16 +874,26 @@ class StructurePredictor:
             time.sleep(1.0)
         raise TimeoutError(f"Persistent {self.backend} worker did not become ready")
 
-    def _run_persistent_batch(self, input_path: Path, run_dir: Path, output_dir: Path) -> None:
+    def _run_persistent_batch(
+        self,
+        input_path: Path,
+        run_dir: Path,
+        output_dir: Path,
+        *,
+        progress: _BatchProgress | None = None,
+        seeds: Optional[List[int]] = None,
+    ) -> None:
         """Submit one batch to the resident backend process and wait for completion."""
         state = self._persistent_worker_state(output_dir, run_dir)
         job_id = uuid.uuid4().hex
         job_dir = state["worker_dir"] / "jobs" / job_id
         job_dir.mkdir(parents=True, exist_ok=False)
+        active_seeds = list(seeds) if seeds is not None else list(getattr(self.config, "seeds", [42]))
         request = {
             "job_id": job_id,
             "input_json_path": str(input_path.resolve()),
             "dump_dir": str((run_dir / "output").resolve()),
+            "seeds": active_seeds,
             "submitted_at": datetime.now(timezone.utc).isoformat(),
         }
         request_path = job_dir / "request.json"
@@ -712,7 +902,7 @@ class StructurePredictor:
         temporary.replace(request_path)
 
         deadline = time.monotonic() + self.config.persistent_worker_timeout_seconds
-        while time.monotonic() < deadline:
+        while True:
             done_path = job_dir / "done.json"
             failed_path = job_dir / "failed.json"
             if done_path.exists():
@@ -723,6 +913,10 @@ class StructurePredictor:
             if not self._worker_is_running(state):
                 self._persistent_workers.pop(self.backend, None)
                 raise RuntimeError(f"Persistent {self.backend} worker exited while processing {job_id}")
+            if time.monotonic() >= deadline:
+                if progress is None or not progress.advanced():
+                    break
+                deadline = time.monotonic() + self.config.persistent_worker_timeout_seconds
             time.sleep(0.25)
         logger.error(
             "Persistent %s worker timed out for batch %s; removing worker and job",
@@ -742,13 +936,21 @@ class StructurePredictor:
         if self._persistent_workers.get(self.backend) is state:
             self._persistent_workers.pop(self.backend, None)
         shutil.rmtree(job_dir, ignore_errors=True)
-        raise TimeoutError(f"Persistent {self.backend} worker timed out for batch {job_id}")
+        reason = (
+            f"no new seed output in the last {self.config.persistent_worker_timeout_seconds}s window"
+            if progress is not None
+            else "batch exceeded its execution deadline"
+        )
+        raise TimeoutError(f"Persistent {self.backend} worker timed out for batch {job_id}: {reason}")
 
     def _predict_batch_opendde(
         self,
         sequences_list: List[Dict[str, Any]],
         output_dir: Path,
         dry_run: bool = False,
+        *,
+        progress_based_wait: bool = False,
+        seeds: Optional[List[int]] = None,
     ) -> List[FoldResult]:
         """
         OpenDDE batch prediction using native batch inference.
@@ -757,14 +959,16 @@ class StructurePredictor:
             sequences_list: List of sequence dictionaries
             output_dir: Output directory for prediction results
             dry_run: If True, prepare inputs but don't execute Docker
+            seeds: Concrete per-batch seeds; defaults to ``self.config.seeds``
 
         Returns:
             List of FoldResult objects, one per input
         """
-        logger.info(f"Starting OpenDDE batch prediction for {len(sequences_list)} inputs")
+        active_seeds = list(seeds) if seeds is not None else list(self.config.seeds)
+        logger.info(f"Starting OpenDDE batch prediction for {len(sequences_list)} inputs (seeds={active_seeds})")
 
         if self._uses_api_runtime():
-            return self._predict_batch_opendde_api(sequences_list, output_dir, dry_run)
+            return self._predict_batch_opendde_api(sequences_list, output_dir, dry_run, seeds=active_seeds)
 
         run_dir: Optional[Path] = None
         try:
@@ -772,7 +976,7 @@ class StructurePredictor:
 
             batch_input = []
             for idx, seq_dict in enumerate(sequences_list):
-                input_item = self._prepare_opendde_batch_item(seq_dict, idx)
+                input_item = self._prepare_opendde_batch_item(seq_dict, idx, seeds=active_seeds)
                 batch_input.append(input_item)
 
             batch_input_path = run_dir / "input" / "batch_input.json"
@@ -781,7 +985,12 @@ class StructurePredictor:
             logger.info(f"Prepared batch input with {len(batch_input)} items")
             uses_persistent_worker = self._uses_persistent_worker()
             if dry_run or not uses_persistent_worker:
-                docker_cmd = self._build_opendde_command(self._get_image(), batch_input_path, run_dir)
+                docker_cmd = self._build_opendde_command(
+                    self._get_image(),
+                    batch_input_path,
+                    run_dir,
+                    seeds=active_seeds,
+                )
             else:
                 # Avoid building a one-shot OpenDDE command in persistent-worker
                 # mode: command construction allocates/logs a torchrun port even
@@ -796,6 +1005,7 @@ class StructurePredictor:
                 "backend": self.backend,
                 "num_inputs": len(sequences_list),
                 "gpus": self.config.gpus,
+                "seeds": active_seeds,
                 "docker_cmd": docker_cmd,
                 "dry_run": dry_run,
             }
@@ -804,29 +1014,38 @@ class StructurePredictor:
             if dry_run:
                 logger.warning("Dry run - Docker command prepared but not executed")
                 logger.debug(f"Docker command: {' '.join(docker_cmd)}")
-                return self._dry_run_results(sequences_list, run_dir)
+                return self._dry_run_results(sequences_list, run_dir, seeds=active_seeds)
 
+            progress = _BatchProgress(run_dir) if progress_based_wait else None
             if uses_persistent_worker:
-                self._run_persistent_batch(batch_input_path, run_dir, output_dir)
+                self._run_persistent_batch(
+                    batch_input_path,
+                    run_dir,
+                    output_dir,
+                    progress=progress,
+                    seeds=active_seeds,
+                )
             else:
                 # Execute Docker
                 log_path = run_dir / "logs" / f"{self.backend}.log"
                 logger.info(f"Running OpenDDE batch inference... logs -> {log_path}")
 
                 try:
-                    self._run_docker_with_timeout(docker_cmd, log_path, f"{self.backend} batch prediction")
+                    self._run_docker_with_timeout(
+                        docker_cmd, log_path, f"{self.backend} batch prediction", progress=progress
+                    )
                 except Exception as e:
                     logger.exception("Failed to execute OpenDDE Docker command: %s", e)
                     raise
 
             logger.info("OpenDDE batch prediction completed successfully")
 
-            return self._parse_opendde_batch_results(sequences_list, run_dir)
+            return self._parse_opendde_batch_results(sequences_list, run_dir, seeds=active_seeds)
 
         except Exception as e:
             logger.exception("OpenDDE batch prediction failed: %s", e)
             if run_dir is not None and (run_dir / "output").is_dir():
-                partial_results = self._parse_opendde_batch_results(sequences_list, run_dir)
+                partial_results = self._parse_opendde_batch_results(sequences_list, run_dir, seeds=active_seeds)
                 successful = sum(result.success for result in partial_results)
                 if successful:
                     logger.warning(
@@ -835,19 +1054,22 @@ class StructurePredictor:
                         len(partial_results),
                     )
                     return partial_results
-            return self._failure_results(sequences_list, str(e))
+            return self._failure_results(sequences_list, str(e), run_dir, seeds=active_seeds)
 
     def _predict_batch_opendde_api(
         self,
         sequences_list: List[Dict[str, Any]],
         output_dir: Path,
         dry_run: bool,
+        *,
+        seeds: Optional[List[int]] = None,
     ) -> List[FoldResult]:
         """Submit one remote OpenDDE job and materialize its artifacts locally."""
         from opendde_harness.plugin.protein_design.servers.backends.opendde_api import (
             OpenDDEJobClient,
         )
 
+        active_seeds = list(seeds) if seeds is not None else list(self.config.seeds)
         run_dir: Optional[Path] = None
         try:
             run_dir = self._create_run_dir(output_dir, prefix="api_run")
@@ -858,7 +1080,7 @@ class StructurePredictor:
                         {"id": chain_id, "sequence": sequence}
                         for chain_id, sequence in self._extract_sequences_only(item).items()
                     ],
-                    "model_seeds": self.config.seeds,
+                    "model_seeds": list(active_seeds),
                 }
                 for idx, item in enumerate(sequences_list)
             ]
@@ -885,7 +1107,7 @@ class StructurePredictor:
                 )
                 (run_dir / "api_submission.json").write_text(json.dumps(submitted, indent=2), encoding="utf-8")
                 if dry_run:
-                    return self._dry_run_results(sequences_list, run_dir)
+                    return self._dry_run_results(sequences_list, run_dir, seeds=active_seeds)
                 run_id = str(submitted.get("run_id") or "").strip()
                 if not run_id:
                     raise RuntimeError("OpenDDE API submission did not return run_id")
@@ -899,27 +1121,41 @@ class StructurePredictor:
                 (run_dir / "api_response.json").write_text(json.dumps(completed, indent=2), encoding="utf-8")
                 archive = client.download(run_id, run_dir / f"fold_{run_id}.zip")
                 client.extract_download(archive, run_dir / "output")
-            return self._parse_opendde_batch_results(sequences_list, run_dir)
+            return self._parse_opendde_batch_results(sequences_list, run_dir, seeds=active_seeds)
         except Exception as exc:
             logger.exception("Remote OpenDDE batch prediction failed: %s", exc)
-            return self._failure_results(sequences_list, str(exc), run_dir)
+            return self._failure_results(sequences_list, str(exc), run_dir, seeds=active_seeds)
 
-    def _parse_opendde_batch_results(self, sequences_list: List[Dict[str, Any]], run_dir: Path) -> List[FoldResult]:
+    def _parse_opendde_batch_results(
+        self,
+        sequences_list: List[Dict[str, Any]],
+        run_dir: Path,
+        *,
+        seeds: Optional[List[int]] = None,
+    ) -> List[FoldResult]:
         """Parse completed OpenDDE items without discarding partial batches."""
+        active_seeds = list(seeds) if seeds is not None else list(getattr(self.config, "seeds", []))
         results = []
         for idx, sequences_dict in enumerate(sequences_list):
             try:
-                results.append(self._parse_opendde_batch_result(sequences_dict, run_dir, idx))
+                results.append(self._parse_opendde_batch_result(sequences_dict, run_dir, idx, seeds=active_seeds))
             except Exception as exc:
                 logger.exception("Failed to parse OpenDDE result for input %d: %s", idx, exc)
-                results.append(self._failure_result(sequences_dict, str(exc), run_dir))
+                results.append(self._failure_result(sequences_dict, str(exc), run_dir, seeds=active_seeds))
         return results
 
-    def _prepare_opendde_batch_item(self, sequences_dict: Dict[str, Any], idx: int) -> Dict[str, Any]:
+    def _prepare_opendde_batch_item(
+        self,
+        sequences_dict: Dict[str, Any],
+        idx: int,
+        *,
+        seeds: Optional[List[int]] = None,
+    ) -> Dict[str, Any]:
         """Prepare a single OpenDDE batch input item."""
+        active_seeds = list(seeds) if seeds is not None else list(self.config.seeds)
         return {
             "name": f"input_{idx:04d}",
-            "modelSeeds": self.config.seeds,
+            "modelSeeds": active_seeds,
             "sequences": self._build_opendde_protein_chain_entities(sequences_dict),
             "covalent_bonds": [],
         }
@@ -983,8 +1219,16 @@ class StructurePredictor:
                 return True
         return not atom_site_columns_seen
 
-    def _parse_opendde_batch_result(self, sequences_dict: Dict[str, Any], run_dir: Path, idx: int) -> FoldResult:
+    def _parse_opendde_batch_result(
+        self,
+        sequences_dict: Dict[str, Any],
+        run_dir: Path,
+        idx: int,
+        *,
+        seeds: Optional[List[int]] = None,
+    ) -> FoldResult:
         """Parse OpenDDE batch result for a single input."""
+        active_seeds = list(seeds) if seeds is not None else list(getattr(self.config, "seeds", []))
         output_dir = run_dir / "output" / f"input_{idx:04d}"
 
         if not output_dir.exists():
@@ -998,6 +1242,7 @@ class StructurePredictor:
                 "OpenDDE produced CIF file(s) with empty _atom_site data: "
                 + ", ".join(str(path) for path in cif_files),
                 run_dir,
+                seeds=active_seeds,
             )
 
         try:
@@ -1039,6 +1284,7 @@ class StructurePredictor:
             ipsae=ipsae,
             backend=self.backend,
             run_dir=run_dir,
+            seeds=active_seeds,
             success=True,
         )
 
@@ -1088,7 +1334,14 @@ class StructurePredictor:
             )
             return 0.0
 
-    def _failure_result(self, sequences_dict: dict, error: str, run_dir=None):
+    def _failure_result(
+        self,
+        sequences_dict: dict,
+        error: str,
+        run_dir=None,
+        *,
+        seeds: Optional[List[int]] = None,
+    ):
         """Return a failed FoldResult."""
         return FoldResult(
             sequences=self._extract_sequences_only(sequences_dict),
@@ -1096,16 +1349,31 @@ class StructurePredictor:
             confidence_path=[],
             backend=self.backend,
             run_dir=run_dir,
+            seeds=list(seeds) if seeds is not None else list(getattr(self.config, "seeds", [])),
             success=False,
             error=error,
         )
 
-    def _failure_results(self, sequences_list: list, error: str, run_dir=None):
+    def _failure_results(
+        self,
+        sequences_list: list,
+        error: str,
+        run_dir=None,
+        *,
+        seeds: Optional[List[int]] = None,
+    ):
         """Return a list of failed FoldResults."""
-        return [self._failure_result(seq, error, run_dir) for seq in sequences_list]
+        return [self._failure_result(seq, error, run_dir, seeds=seeds) for seq in sequences_list]
 
-    def _dry_run_results(self, sequences_list: List[Dict[str, Any]], run_dir: Path) -> List[FoldResult]:
+    def _dry_run_results(
+        self,
+        sequences_list: List[Dict[str, Any]],
+        run_dir: Path,
+        *,
+        seeds: Optional[List[int]] = None,
+    ) -> List[FoldResult]:
         """Return placeholder results for dry runs."""
+        active_seeds = list(seeds) if seeds is not None else list(getattr(self.config, "seeds", []))
         return [
             FoldResult(
                 sequences=self._extract_sequences_only(seq_dict),
@@ -1113,6 +1381,7 @@ class StructurePredictor:
                 confidence_path=[],
                 backend=self.backend,
                 run_dir=run_dir,
+                seeds=list(active_seeds),
                 success=True,
                 error="Dry run - no prediction executed",
             )
@@ -1265,7 +1534,9 @@ class StructurePredictor:
 
         raise ValueError(f"Invalid sequence format for chain {chain_id}: {type(sequence_info)}")
 
-    def _run_docker_with_timeout(self, docker_cmd: List[str], log_path: Path, description: str) -> None:
+    def _run_docker_with_timeout(
+        self, docker_cmd: List[str], log_path: Path, description: str, *, progress: _BatchProgress | None = None
+    ) -> None:
         """Run a one-shot Docker batch command with a wall-clock timeout.
 
         A unique container name is injected so a timeout can kill the container
@@ -1305,7 +1576,13 @@ class StructurePredictor:
                     start_new_session=True,
                 )
                 try:
-                    proc.communicate(timeout=timeout)
+                    while True:
+                        try:
+                            proc.communicate(timeout=timeout)
+                            break
+                        except subprocess.TimeoutExpired:
+                            if progress is None or not progress.advanced():
+                                raise
                 except subprocess.TimeoutExpired as exc:
                     if active_name:
                         subprocess.run(
@@ -1331,9 +1608,12 @@ class StructurePredictor:
                     cleanup = (
                         f"removed container {active_name}. " if active_name else "terminated the local process group. "
                     )
-                    raise RuntimeError(
-                        f"{description} timed out after {timeout}s; {cleanup}See log: {log_path}"
-                    ) from exc
+                    reason = (
+                        f"no new seed output in the last {timeout}s window"
+                        if progress is not None
+                        else f"exceeded its {timeout}s execution deadline"
+                    )
+                    raise RuntimeError(f"{description} timed out: {reason}; {cleanup}See log: {log_path}") from exc
             finally:
                 if active_name:
                     self._active_container_names.discard(active_name)
@@ -1431,7 +1711,14 @@ class StructurePredictor:
             return []
         return ["PYTHONHASHSEED=0", "CUBLAS_WORKSPACE_CONFIG=:4096:8"]
 
-    def _build_opendde_command(self, image: str, input_path: Path, run_dir: Path) -> List[str]:
+    def _build_opendde_command(
+        self,
+        image: str,
+        input_path: Path,
+        run_dir: Path,
+        *,
+        seeds: Optional[List[int]] = None,
+    ) -> List[str]:
         """Build OpenDDE Docker command."""
         opendde_root_dir = os.environ.get("STRUCTPRED_OPENDDE_ROOT_DIR")
         opendde_code_dir = os.environ.get("STRUCTPRED_OPENDDE_CODE_DIR")
@@ -1446,7 +1733,8 @@ class StructurePredictor:
         # Multi-process execution is only used for explicitly requested CP.
         nproc = len(gpu_ids)
 
-        seeds_str = ",".join(map(str, self.config.seeds))
+        active_seeds = list(seeds) if seeds is not None else list(self.config.seeds)
+        seeds_str = ",".join(map(str, active_seeds))
         use_template = self.config.use_templates or self._should_search_msa_templates()
 
         if self._uses_local_runtime():
@@ -1470,7 +1758,7 @@ class StructurePredictor:
                 logger.info(f"Using PyTorch distributed port for OpenDDE: {port}")
                 cmd.extend(
                     [
-                        sys.executable,
+                        os.environ.get("STRUCTPRED_OPENDDE_PYTHON", sys.executable),
                         "-m",
                         "torch.distributed.run",
                         f"--nproc_per_node={nproc}",
@@ -1481,7 +1769,7 @@ class StructurePredictor:
             else:
                 cmd.extend(
                     [
-                        sys.executable,
+                        os.environ.get("STRUCTPRED_OPENDDE_PYTHON", sys.executable),
                         str(Path(opendde_code_dir) / "runner" / "inference.py"),
                     ]
                 )

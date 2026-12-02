@@ -18,6 +18,7 @@ import type { Component, Container, TUI } from '@earendil-works/pi-tui'
 export type SelectorClose = 'cancel' | 'disconnect' | 'done' | 'replaced' | 'session-switch' | 'shutdown' | 'turn-error'
 
 export interface Selector {
+  login?: boolean
   component: Component
   /** The component that receives keys. Normally the same object, and normally
    *  `Focusable`, so pi places the hardware cursor inside it. */
@@ -60,6 +61,10 @@ export class SelectorHost {
   private current: ActiveSelector | undefined
 
   constructor(private readonly options: SelectorHostOptions) {}
+
+  get loginActive(): boolean {
+    return this.current?.selector?.login === true
+  }
 
   get active(): boolean {
     return this.current !== undefined

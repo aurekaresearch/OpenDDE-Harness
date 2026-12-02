@@ -11,18 +11,13 @@ Post-Phase-B layout:
   as the prompt reads them and as the writer changes them, plus the
   transactional discipline behind them (one lock, atomic writes through a
   unique temp file, versioned state whose damaged contents are preserved).
-- ``host_backend.py``   — :class:`HostMarkdownBackend`, the **default** backend:
-  it annotates each completed turn into ``episodes.md`` and rewrites the
-  ``user.md`` section behind a tag that has heated up.
 - ``skill_local/``      — local-pool primitive layer:
   ``SkillRegistry``, ``LocalPool``, the SKILL.md watcher and shared types.
 - ``skill_forge/``      — ``SkillForgeRouter`` + its sources (Local /
   Memory) plus :class:`LocalSkillCatalog`, the single owner of the local
   pool (rendering + feedback).
 
-A workspace has exactly one owner of automatic durable extraction. With
-``memory.backend`` unset that owner is :class:`HostMarkdownBackend`; naming a
-plugin backend replaces it. Never both.
+The default durable memory owner is the bundled Protea plugin.
 """
 
 from typing import TYPE_CHECKING

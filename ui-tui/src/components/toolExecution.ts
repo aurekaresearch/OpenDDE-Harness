@@ -521,7 +521,7 @@ export class ToolExecution extends Container {
 
   /** Self-sufficient like every other component that holds painted lines: a
    *  palette that moved is noticed here rather than waited for. */
-  override render(width: number): string[] {
+  override render(width: number): readonly string[] {
     if (this.paintedScheme !== this.theme.scheme) {
       this.redraw()
       super.invalidate()

@@ -9,7 +9,6 @@ from opendde_harness.cli import compute_code
 from opendde_harness.cli.compute_environment import load_environment
 
 SOURCE_FILES = {
-    "opendde": {"runner/inference.py": "print('fold')\n"},
     "ligandmpnn": {"model_utils.py": "tool source\n", "data_utils.py": "tool source\n"},
     "plip": {"plip/plipcmd.py": "tool source\n"},
 }
@@ -88,7 +87,8 @@ def test_installed_code_creates_the_external_namespace_without_a_checkout(tmp_pa
     assert not (installed_code.parent / "external").exists()
     root = compute_code.prepare_runtime_code(tmp_path / "cache")
     assert (root / "external/__init__.py").stat().st_size > 0
-    assert (root / "external/opendde/runner/inference.py").is_file()
+    assert (root / "external/ligandmpnn/model_utils.py").is_file()
+    assert (root / "external/plip/plip/plipcmd.py").is_file()
     assert compute_code.verify_runtime_code(root)["harness_version"] == "1.0.0"
 
 
@@ -131,14 +131,14 @@ def test_upstream_download_reports_url_and_extracts(tmp_path, monkeypatch, capsy
 
     def handler(request):
         seen.append(str(request.url))
-        return httpx.Response(200, content=_source_archive({"runner/inference.py": "print('fold')\n"}))
+        return httpx.Response(200, content=_source_archive({"model_utils.py": "print('mpnn')\n"}))
 
     _serve(monkeypatch, handler)
-    compute_code._prepare_upstream("opendde", "a" * 40, tmp_path / "opendde", None, position="1 of 3")
-    assert (tmp_path / "opendde/runner/inference.py").read_text() == "print('fold')\n"
-    assert seen == ["https://codeload.github.com/aurekaresearch/OpenDDE/tar.gz/" + "a" * 40]
+    compute_code._prepare_upstream("ligandmpnn", "a" * 40, tmp_path / "ligandmpnn", None, position="1 of 2")
+    assert (tmp_path / "ligandmpnn/model_utils.py").read_text() == "print('mpnn')\n"
+    assert seen == ["https://codeload.github.com/dauparas/LigandMPNN/tar.gz/" + "a" * 40]
     out = capsys.readouterr().out
-    assert "Preparing tool sources (1 of 3): opendde (aaaaaaaaaaaa) from https://codeload.github.com/" in out
+    assert "Preparing tool sources (1 of 2): ligandmpnn (aaaaaaaaaaaa) from https://codeload.github.com/" in out
     assert not list(tmp_path.glob(".download-*"))
 
 
@@ -193,9 +193,9 @@ def test_default_code_cache_follows_the_weights_root(tmp_path, monkeypatch):
 def test_cached_source_archives_are_reused_across_snapshots(tmp_path, installed_package, fake_download, capsys):
     cache = tmp_path / "cache"
     first = compute_code.prepare_runtime_code(cache)
-    assert fake_download == ["opendde", "ligandmpnn", "plip"]
-    revision = compute_code.source_revisions()["OPENDDE_REV"]
-    assert (cache / f"sources/opendde-{revision}.tar.gz").stat().st_size > 0
+    assert fake_download == ["ligandmpnn", "plip"]
+    revision = compute_code.source_revisions()["LIGANDMPNN_REV"]
+    assert (cache / f"sources/ligandmpnn-{revision}.tar.gz").stat().st_size > 0
     assert sorted(path.name for path in (cache / "sources").iterdir()) == sorted(
         f"{name}-{compute_code.source_revisions()[name.upper() + '_REV']}.tar.gz" for name in SOURCE_FILES
     )
@@ -203,11 +203,11 @@ def test_cached_source_archives_are_reused_across_snapshots(tmp_path, installed_
     (installed_package / "__init__.py").write_text("release = 2\n")
     capsys.readouterr()
     second = compute_code.prepare_runtime_code(cache)
-    assert second != first and fake_download == ["opendde", "ligandmpnn", "plip"]
+    assert second != first and fake_download == ["ligandmpnn", "plip"]
     out = capsys.readouterr().out
-    assert f"Reusing cached source: opendde ({revision[:12]})" in out
+    assert f"Reusing cached source: ligandmpnn ({revision[:12]})" in out
     assert "codeload.github.com" not in out
-    assert (second / "external/opendde/runner/inference.py").read_text() == "print('fold')\n"
+    assert (second / "external/ligandmpnn/model_utils.py").read_text() == "tool source\n"
     compute_code.verify_runtime_code(second)
 
 
@@ -218,9 +218,9 @@ def test_previous_snapshot_sources_are_linked_without_download(tmp_path, install
     (installed_package / "__init__.py").write_text("release = 2\n")
     capsys.readouterr()
     second = compute_code.prepare_runtime_code(cache)
-    assert fake_download == ["opendde", "ligandmpnn", "plip"]
+    assert fake_download == ["ligandmpnn", "plip"]
     out = capsys.readouterr().out
-    assert f"Reusing tool sources from {first.name}: opendde (" in out
+    assert f"Reusing tool sources from {first.name}: ligandmpnn (" in out
     assert not (cache / "sources").exists()
     old = first / "external/ligandmpnn/model_utils.py"
     new = second / "external/ligandmpnn/model_utils.py"
@@ -233,18 +233,18 @@ def test_corrupt_cached_source_is_downloaded_again_once(tmp_path, installed_pack
     sources = tmp_path / "cache/sources"
     sources.mkdir(parents=True)
     revisions = compute_code.source_revisions()
-    corrupt = sources / f"opendde-{revisions['OPENDDE_REV']}.tar.gz"
+    corrupt = sources / f"ligandmpnn-{revisions['LIGANDMPNN_REV']}.tar.gz"
     corrupt.write_bytes(b"not an archive" * 8)
     empty = sources / f"plip-{revisions['PLIP_REV']}.tar.gz"
     empty.write_bytes(b"")
     root = compute_code.prepare_runtime_code(tmp_path / "cache")
-    assert fake_download == ["opendde", "ligandmpnn", "plip"]
+    assert fake_download == ["ligandmpnn", "plip"]
     out = capsys.readouterr().out
-    assert "Reusing cached source: opendde (" in out
+    assert "Reusing cached source: ligandmpnn (" in out
     assert "Reusing cached source: plip (" not in out
     assert tarfile.is_tarfile(corrupt) and tarfile.is_tarfile(empty)
     assert not list(sources.glob(".*"))
-    assert (root / "external/opendde/runner/inference.py").is_file()
+    assert (root / "external/ligandmpnn/model_utils.py").is_file()
     compute_code.verify_runtime_code(root)
 
 

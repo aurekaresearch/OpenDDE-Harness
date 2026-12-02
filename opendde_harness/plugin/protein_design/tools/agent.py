@@ -251,7 +251,8 @@ class ProteinDesignToolRegistry:
             ),
             definition(
                 "analyze_epitope",
-                "Analyze antibody CDR contacts with the configured epitope.",
+                "Analyze antibody CDR contacts with the configured epitope. "
+                'Pass cdr_regions as {chain_id: {cdr_name: [zero_based_indices]}}, e.g. {"D": {"H1": [25, 26, ...]}}.',
                 EpitopeAnalysisRequest,
                 "analyze_epitope",
             ),

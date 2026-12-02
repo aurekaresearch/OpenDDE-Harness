@@ -4,6 +4,22 @@ User-facing changes to OpenDDE Harness are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Compute image `aurekaresearch/opendde-harness:v2` (`cu128-torch271-opendde-v2`) with the pinned OpenDDE v2 RC codebase bundled at `/opt/opendde` on the CUDA 12.8 / Python 3.12 runtime.
+- Embedded Protea MV2 long-term memory backend (`opendde_harness.memory_engine.protea`) with automatic prebuilt `protea-mv2` wheel downloads from the public `FarmerTao/protea` GitHub Release on Linux x86-64 and Apple Silicon.
+- Anti-reward-hacking fold seed rotation (`fold.rotate_seeds`, enabled by default) and held-out terminal `post_refold` validation seeds (`fold.post_refold_seeds`) that update persistent GPU inference workers per batch without reloading model weights.
+
+### Changed
+
+- Host runtime-code preparation (`ddeharness compute prepare`) fetches only LigandMPNN and PLIP while OpenDDE v2 loads from `/opt/opendde` inside the compute image.
+- Native Protea memory cycle recording runs as a single-flight background task drained safely before synchronous design and terminal selection, and terminal pose RMSD / structure persistence run with bounded concurrency.
+
+### Fixed
+
+- Fixed `fold.seeds: ["random"]` freezing on the first drawn seed due to predictor caching, and resolved symbolic seeds once across multi-GPU parallel fold shards.
+- Fixed inverse-folding retry oversampling, 1-based anchor/design-position consistency, SolubleMPNN `forced_residues` vs `omit_aas` handling, and cross-parent post-MPNN deduplication.
+
 ## [0.0.5] - 2026-10-09
 
 OpenDDE Harness 0.0.5 adds fixed-length minibinder design, improves final

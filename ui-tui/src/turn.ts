@@ -80,7 +80,7 @@ export interface UsageTotals {
  */
 export class TurnNotStartedError extends Error {}
 
-export type TurnStatus = 'error' | 'idle' | 'running'
+export type TurnStatus = 'done' | 'error' | 'idle' | 'running'
 
 export interface TurnControllerOptions {
   /** The transcript. The controller only ever appends to it, and removes what
@@ -642,7 +642,11 @@ export class TurnController {
         }
 
         this.recordUsage(event.payload.usage)
-        this.endTurn('idle')
+        if (this.active) {
+          this.endTurn('done')
+        } else {
+          this.tui.requestRender()
+        }
         break
 
       case 'error':

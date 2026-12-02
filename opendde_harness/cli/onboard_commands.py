@@ -1,4 +1,4 @@
-"""Four-step onboarding wizard: LLM provider → memory → protein design → import.
+"""Three-step onboarding wizard: LLM provider → protein design → web search.
 
 Goal: get a new user from ``pip install`` to a working agent in a few
 minutes, without ever opening ``~/.opendde_harness/config.json`` or
@@ -8,17 +8,15 @@ Steps:
   0. Language
   1. LLM provider (required; the TUI's ``/login`` at a terminal, then the
      connectivity check, the default model and a test message)
-  2. Long-term memory (optional; one question -- it runs on the default model)
-  3. Protein Design compute and folding configuration
-  4. Web search (optional)
-  5. Done
+  2. Protein Design compute/folding configuration and default memory assets
+  3. Web search (optional)
+  4. Done
 
 Step 1 writes through the gateway's own handlers (``tui_rpc.methods.model``),
 which is what makes it the same flow as the TUI's; every other write goes
 through the ``update_providers`` / ``update`` ops libraries. This module owns
-the UX layer, not config-schema knowledge. The long-term memory step is the
-memory plugin's own (``plugin.memory.longterm.onboard``); this module only
-calls it.
+the wizard UI. Native Protea memory is enabled by default and its local
+embedding/sequence/structure assets are prepared in Step 2.
 
 Navigation: questionary 2.1.1 has no first-class cross-screen "back", so the
 wizard is a screen state machine and back is expressed as a ``Back`` row on
@@ -79,7 +77,7 @@ class _ThemedConsole(Console):
 
 console = _ThemedConsole()
 
-_TOTAL_STEPS = 4
+_TOTAL_STEPS = 3
 
 # Sentinel returned by a screen function to ask the runner to go back one
 # screen; ``None`` from a picker means Ctrl+C (exit).
@@ -334,28 +332,18 @@ def _retire_existing_setup() -> Optional[Path]:
 
     from opendde_harness.config.loader import get_config_path
     from opendde_harness.config.paths import get_data_dir
-    from opendde_harness.plugin.memory.longterm import _library, _server
-    from opendde_harness.plugin.memory.longterm.settings import memory_root
 
     data = get_data_dir()
-    memory = memory_root()
     candidates = [
         get_config_path(),
         data / "config.migrations.json",
         data / "compute-assets.json",
         data / "compute" / "local.json",
         data / "compute" / "local.lock",
-        memory / _library.CONFIG_FILENAME,
-        memory / _library.OME_CONFIG_FILENAME,
     ]
     present = [path for path in candidates if path.exists()]
     if not present:
         return None
-    if any(path.parent == memory for path in present):
-        try:
-            _server.stop_recorded_server(memory)
-        except Exception:  # noqa: BLE001 - a server that will not stop is not a reason to keep its settings
-            pass
     backup = data / f"backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     moved: list[str] = []
     for path in present:
@@ -1186,19 +1174,134 @@ def _reconnect(provider: str, *, sign_in: bool) -> bool:
     return outcome is not _BACK
 
 
-def _memory_step(*, skip: bool, non_interactive: bool, warnings: list[str]) -> object:
-    """The memory plugin's own wizard step. Imported here rather than at the
-    top: the step uses this module's console and prompts, so the two would
-    import each other."""
-    from opendde_harness.plugin.memory.longterm import onboard as memory_onboard
+def _prepare_memory_embedding(*, warnings: list[str]) -> None:
+    """Download and verify Protea's local embedding model using the shared HF mirror fallback."""
+    from rich.markup import escape
 
-    return memory_onboard.step(skip=skip, non_interactive=non_interactive, warnings=warnings)
+    from opendde_harness.cli import _download
+    from opendde_harness.memory_engine.protea.memory.text_embeddings import TextEmbeddings
+
+    if TextEmbeddings.is_ready():
+        chrome.done(
+            console,
+            _t(
+                f"Embedding model ready ({TextEmbeddings.base_model})",
+                f"向量模型已就绪（{TextEmbeddings.base_model}）",
+            ),
+        )
+        return
+
+    chrome.caption(
+        console,
+        _t(
+            f"Preparing Protea embedding model ({TextEmbeddings.base_model}, ~67 MB; auto-falls back to ModelScope / hf-mirror.com)…",
+            f"正在准备 Protea 向量模型（{TextEmbeddings.base_model}，约 67 MB；直连失败时自动回退到 ModelScope / hf-mirror.com）…",
+        ),
+    )
+    previous_report = _download.report
+    _download.report = lambda text: chrome.caption(console, escape(text))
+    try:
+        TextEmbeddings.prepare(console=console)
+    except Exception as exc:  # noqa: BLE001 - onboarding keeps going and surfaces the warning
+        console.print(
+            _t(
+                f"  [warn]⚠ Failed to prepare Protea embedding model: {escape(str(exc))}[/warn]",
+                f"  [warn]⚠ Protea 向量模型准备失败：{escape(str(exc))}[/warn]",
+            )
+        )
+        chrome.hint(
+            console,
+            _t(
+                "Check network access, set HF_ENDPOINT=https://hf-mirror.com, or supply PROTEA_EMBEDDING_DIR, then re-run ddeharness onboard.",
+                "请检查网络、设置 HF_ENDPOINT=https://hf-mirror.com 或指定 PROTEA_EMBEDDING_DIR，然后重新运行 ddeharness onboard。",
+            ),
+        )
+        warnings.append(_t("Protea embedding model", "Protea 向量模型"))
+        return
+    finally:
+        _download.report = previous_report
+
+    chrome.done(
+        console,
+        _t(
+            f"Embedding model ready ({TextEmbeddings.base_model})",
+            f"向量模型已就绪（{TextEmbeddings.base_model}）",
+        ),
+    )
+
+
+def _prepare_memory_bio_tools(*, warnings: list[str]) -> None:
+    """Ensure MMseqs2 and Foldseek binaries are available for sequence/structure memory recall."""
+    from rich.markup import escape
+
+    from opendde_harness.cli import _download
+    from opendde_harness.memory_engine.protea.retrieval.binaries import BIO_TOOLS, prepare_tool, probe_tool
+
+    for name in ("mmseqs", "foldseek"):
+        spec = BIO_TOOLS[name]
+        ok, path, _ = probe_tool(name)
+        if ok and path:
+            chrome.done(
+                console,
+                _t(
+                    f"{spec.display_name} ready ({escape(path)})",
+                    f"{spec.display_name} 已就绪（{escape(path)}）",
+                ),
+            )
+            continue
+
+        chrome.caption(
+            console,
+            _t(
+                f"Preparing {spec.display_name} (~{spec.approx_size_mb} MB static binary)…",
+                f"正在准备 {spec.display_name}（约 {spec.approx_size_mb} MB 静态二进制）…",
+            ),
+        )
+        previous_report = _download.report
+        _download.report = lambda text: chrome.caption(console, escape(text))
+        try:
+            installed = prepare_tool(name, console=console)
+        except Exception as exc:  # noqa: BLE001 - onboarding keeps going and surfaces the warning
+            console.print(
+                _t(
+                    f"  [warn]⚠ Failed to prepare {spec.display_name}: {escape(str(exc))}[/warn]",
+                    f"  [warn]⚠ {spec.display_name} 准备失败：{escape(str(exc))}[/warn]",
+                )
+            )
+            chrome.hint(
+                console,
+                _t(
+                    f"Install `{name}` on PATH, set {spec.env_var}, or set {spec.url_env_var} to a mirror archive, then re-run ddeharness onboard.",
+                    f"请手动安装 `{name}` 到 PATH、设置 {spec.env_var}，或通过 {spec.url_env_var} 指定镜像包地址后重新运行 ddeharness onboard。",
+                ),
+            )
+            warnings.append(spec.display_name)
+            continue
+        finally:
+            _download.report = previous_report
+
+        chrome.done(
+            console,
+            _t(
+                f"{spec.display_name} ready ({escape(str(installed))})",
+                f"{spec.display_name} 已就绪（{escape(str(installed))}）",
+            ),
+        )
+
+
+def _configure_default_memory(*, skip: bool, warnings: list[str]) -> None:
+    """Enable default memory without a dedicated step and prepare its local assets."""
+    from opendde_harness.config.update import set_memory_backend
+
+    set_memory_backend("off" if skip else "protea")
+    if skip:
+        return
+    _prepare_memory_embedding(warnings=warnings)
+    _prepare_memory_bio_tools(warnings=warnings)
 
 
 def _memory_enabled() -> bool:
-    from opendde_harness.plugin.memory.longterm import onboard as memory_onboard
-
-    return memory_onboard.memory_enabled()
+    return (_load_raw_config().get("memory") or {}).get("backend", "protea") == "protea"
 
 
 def _load_current_default_model() -> Optional[str]:
@@ -1849,14 +1952,16 @@ def run_wizard(
         _logger.enable("opendde_harness")
 
 
-def _step3_protein_design(*, skip: bool, non_interactive: bool, warnings: list[str]) -> object:
-    """Step 3 -- Protein Design compute settings."""
-    _step_header(3, _t("Protein Design", "蛋白设计配置"))
-    if skip or non_interactive:
-        return None
-    from opendde_harness.cli.onboard_protein_design import configure_protein_design
+def _step2_protein_design(
+    *, skip: bool, skip_memory: bool = False, non_interactive: bool, warnings: list[str]
+) -> object:
+    """Step 2 -- Protein Design compute settings and default memory assets."""
+    _step_header(2, _t("Protein Design", "蛋白设计配置"))
+    if not skip and not non_interactive:
+        from opendde_harness.cli.onboard_protein_design import configure_protein_design
 
-    configure_protein_design()
+        configure_protein_design()
+    _configure_default_memory(skip=skip_memory, warnings=warnings)
     return None
 
 
@@ -1871,7 +1976,7 @@ def _web_search_configured() -> bool:
 def _step4_web_search(
     *, brave_api_key: Optional[str], non_interactive: bool, warnings: list[str], skip_test: bool
 ) -> object:
-    """Step 4 -- Web search (optional).
+    """Step 3 -- Web search (optional).
 
     Without a key ``web_search`` queries DuckDuckGo, which needs none, and a
     provider with a hosted search (the Codex login, OpenAI, Anthropic) uses
@@ -1883,7 +1988,7 @@ def _step4_web_search(
     from opendde_harness.agent.tools.web import header_safe
     from opendde_harness.config.update import set_web_search_key
 
-    _step_header(4, _t("Web search", "网页搜索"))
+    _step_header(3, _t("Web search", "网页搜索"))
     console.print(
         _t(
             "  [dim]Without a key, web_search uses DuckDuckGo (no key needed); a provider with its own "
@@ -2009,7 +2114,6 @@ def _run_wizard_body(
         console,
         [
             _t("LLM provider", "LLM 服务商"),
-            _t("Long-term memory", "长期记忆"),
             _t("Protein design", "蛋白设计"),
             _t("Web search", "网页搜索"),
         ],
@@ -2038,9 +2142,9 @@ def _run_wizard_body(
             warnings=warnings,
             skip_test=skip_test,
         ),
-        lambda: _memory_step(skip=skip_memory, non_interactive=non_interactive, warnings=warnings),
-        lambda: _step3_protein_design(
+        lambda: _step2_protein_design(
             skip=skip_protein_design,
+            skip_memory=skip_memory,
             non_interactive=non_interactive,
             warnings=warnings,
         ),
@@ -2137,14 +2241,16 @@ def register(app: typer.Typer) -> None:
             "--model",
             help="Default model id (e.g. 'openai/gpt-4o-mini'); for a declared provider, the id(s) it serves",
         ),
-        skip_memory: bool = typer.Option(False, "--skip-memory", help="Skip Step 2 (Persistent Memory)"),
+        skip_memory: bool = typer.Option(
+            False, "--skip-memory", help="Disable persistent memory and skip preparing its local assets"
+        ),
         skip_protein_design: bool = typer.Option(
-            False, "--skip-protein-design", help="Skip Step 3 (Protein Design compute settings)"
+            False, "--skip-protein-design", help="Skip Step 2 (Protein Design compute settings)"
         ),
         brave_api_key: Optional[str] = typer.Option(
             None,
             "--brave-api-key",
-            help="Step 4: Brave Search API key for web_search (without one, DuckDuckGo is used)",
+            help="Step 3: Brave Search API key for web_search (without one, DuckDuckGo is used)",
         ),
         non_interactive: bool = typer.Option(
             False,

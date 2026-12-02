@@ -102,7 +102,7 @@ describe("reading an endpoint's model list", () => {
     expect(catalogFacts('anthropic/claude-opus-5')).toEqual({
       contextWindow: 1000000,
       input: ['text', 'image'],
-      maxTokens: 64000,
+      maxTokens: 128000,
       reasoning: true
     })
     // The smallest positive limit across pi's rows for the id: cloudflare's
@@ -118,7 +118,7 @@ describe("reading an endpoint's model list", () => {
     expect(fronted).toMatchObject({
       contextWindow: 1000000,
       input: ['text', 'image'],
-      maxTokens: 64000,
+      maxTokens: 128000,
       reasoning: true
     })
     expect(bare).toMatchObject({ contextWindow: 0, maxTokens: 0 })

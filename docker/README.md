@@ -1,34 +1,47 @@
 # Build the compute runtime image
 
-The image contains Python dependencies, CUDA runtime libraries and tool binaries.
-Harness, OpenDDE, LigandMPNN and PLIP source code and all model assets remain on
+The image (`aurekaresearch/opendde-harness:v2`) contains Python 3.12 dependencies, CUDA 12.8 runtime libraries, tool binaries (FoldMason, Open Babel, PLIP launcher), and the pinned OpenDDE v2 (`v2.0.0`) codebase baked into `/opt/opendde` (`STRUCTPRED_OPENDDE_CODE_DIR=/opt/opendde`).
+Harness, LigandMPNN and PLIP source code and all model assets remain on
 the host. Mount the codebase at `/workspace`, Harness tool weights at `/weights` and, for local folding, OpenDDE data at `/opendde`, all
 read-only. Results use a separate writable mount at `/output`.
+
+The image supplies the PLIP launcher and Open Babel. The prepared runtime tree supplies `external/plip/plip/plipcmd.py`. Custom Docker launchers should bind the prepared tree read-only at `/workspace` for compatibility with existing images. The compute health endpoint runs `plipcmd.py --help` and reports startup errors under `workers.tools.plip.reason`.
+
+OpenDDE v2 folding runs inside the same pinned Python 3.12 / PyTorch 2.7.1+cu128 environment (`/opt/runtime`) as the compute service, avoiding a duplicate PyTorch/CUDA toolchain while remaining compatible with CUDA 12.8+ drivers.
 
 ## Build
 
 Use a Linux x86-64 host with Docker Buildx/BuildKit, GNU `timeout`, network access
-and enough disk space for CUDA dependencies. From the repository root:
+and enough disk space for CUDA dependencies. Run from the repository root (the pinned OpenDDE `v2.0.0` tarball is fetched automatically from GitHub, or you can supply a local source tree via `OPENDDE_SOURCE_DIR` / `OPENDDE_ARCHIVE`):
 
 ```bash
 bash docker/build.sh
+# or from a local checkout / archive:
+OPENDDE_SOURCE_DIR=/path/to/OpenDDE bash docker/build.sh
+OPENDDE_ARCHIVE=/path/to/opendde-19bd569566c62e19879f1fd7cf77b55490336b69.tar.gz bash docker/build.sh
 ```
 
-No source checkout or weight files are copied into the image. Build stages read
-the independent environment contract and compile FoldMason; only pinned dependencies,
-the tool binary, license and version records enter the final stage. GCC and
-Python headers remain for runtime Triton compilation. The full CUDA development
-suite, CMake and Rust remain outside the final image.
+When GitHub tarball downloads are restricted or slow, FoldMason can likewise be
+supplied locally with `FOLDMASON_SOURCE_DIR` or `FOLDMASON_ARCHIVE`.
+
+Neither Harness/LigandMPNN/PLIP checkouts nor any model weight files are copied
+into the image. Build stages read the independent environment contract, compile
+FoldMason, and stage the pinned OpenDDE v2 source into `/opt/opendde`; only
+pinned dependencies, `/opt/opendde`, the tool binary, license and version
+records enter the final stage. GCC and Python headers remain for runtime Triton
+compilation. The full CUDA development suite, CMake and Rust remain outside the
+final image.
 
 ```bash
 bash docker/build.sh --help
 bash docker/build.sh --dry-run
 ```
 
-The client pulls `aurekaresearch/opendde-harness:v1`; the build defaults to the
-historical reference in `environment.json`. Pass an explicit tag to choose another
-build destination. The contract's canonical JSON determines the image compatibility
-label, so changing its `image` field would invalidate existing images.
+The client pulls `aurekaresearch/opendde-harness:v2`; the build defaults to the
+reference in `environment.json`. Pass an explicit tag to choose another build
+destination. The contract's canonical JSON determines the image compatibility
+label, so changing `environment.json` bumps the contract hash and requires
+rebuilding.
 Building loads the image locally without starting containers. The dry run needs
 no model assets and performs no network requests.
 
@@ -43,9 +56,11 @@ The following checks require a development checkout with pinned upstream sources
 ddeharness compute prepare --sources-only "$PWD"
 ```
 
-This prepares `external/{opendde,ligandmpnn,plip,foldmason}` and preserves existing
-checkouts with local changes or a different revision. Source revisions live in
-`versions.env`; the FoldMason binary revision lives in `environment.json`.
+This prepares `external/{ligandmpnn,plip,foldmason}` and preserves existing
+checkouts with local changes or a different revision (OpenDDE v2 is bundled
+inside the compute image at `/opt/opendde`). Source revisions live in
+`versions.env`; the FoldMason and OpenDDE revisions baked into the image live in
+`environment.json`.
 
 Prepare weights with the current CLI:
 
@@ -62,7 +77,7 @@ To copy existing local assets without downloading, use an empty staging director
 mkdir -p /shared/staged-models
 SOLUBLE_MPNN_WEIGHTS=/existing/soluble_mpnn \
 ESM_CACHE=/existing/huggingface \
-OPENDDE_CHECKPOINT=/existing/opendde_abag.pt \
+OPENDDE_CHECKPOINT=/existing/opendde_v2.pt \
 OPENDDE_COMMON_DIR=/existing/common \
   bash docker/prepare-models.sh /shared/staged-models
 ```
@@ -92,14 +107,14 @@ packaged with the client and must remain available.
 ```bash
 docker run --rm --read-only --tmpfs /tmp --network none \
   --mount type=bind,source="$PWD",target=/workspace,readonly \
-  --entrypoint python aurekaresearch/opendde-harness:v1 /workspace/docker/doctor.py
+  --entrypoint python aurekaresearch/opendde-harness:v2 /workspace/docker/doctor.py
 
 mkdir -p /shared/harness-validation
 docker run --rm --read-only --tmpfs /tmp --network none \
   --mount type=bind,source="$PWD",target=/workspace,readonly \
   --mount type=bind,source=/shared/harness-weights,target=/weights,readonly \
   --mount type=bind,source=/shared/harness-validation,target=/validation \
-  --entrypoint python aurekaresearch/opendde-harness:v1 /workspace/docker/model-doctor.py \
+  --entrypoint python aurekaresearch/opendde-harness:v2 /workspace/docker/model-doctor.py \
   --device cpu --mode api --output /validation/cpu-report.json
 ```
 

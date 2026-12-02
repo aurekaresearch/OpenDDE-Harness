@@ -30,7 +30,6 @@ logger = logging.getLogger(__name__)
 MANIFEST = "runtime-code.json"
 EXTERNAL_MARKER = '"""Pinned upstream tool sources prepared by ddeharness compute prepare."""\n'
 REPOSITORIES = {
-    "opendde": "aurekaresearch/OpenDDE",
     "ligandmpnn": "dauparas/LigandMPNN",
     "plip": "pharmai/plip",
 }
@@ -397,7 +396,6 @@ def prepare_runtime_code(
             except (tarfile.TarError, EOFError) as exc:
                 raise ValueError(f"Invalid or incomplete source archive: {name}") from exc
         required = (
-            "external/opendde/runner/inference.py",
             "external/ligandmpnn/model_utils.py",
             "external/ligandmpnn/data_utils.py",
             "external/plip/plip/plipcmd.py",

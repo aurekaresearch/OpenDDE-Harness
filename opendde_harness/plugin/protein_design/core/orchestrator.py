@@ -25,7 +25,6 @@ from opendde_harness.plugin.protein_design.core.contracts import (
     TaskState,
     WorkflowConfig,
 )
-from opendde_harness.plugin.protein_design.core.design_cases import build_design_case_v2
 from opendde_harness.plugin.protein_design.core.memory import DesignMemory
 from opendde_harness.plugin.protein_design.core.population import (
     ConstrainedElitePopulation,
@@ -55,11 +54,12 @@ from opendde_harness.plugin.protein_design.core.tracing import (
     cycle_span_attributes,
     run_span_attributes,
 )
+from opendde_harness.plugin.protein_design.servers.backends.fold import derive_fold_seeds
 from opendde_harness.plugin.protein_design.servers.client import ProteinDesignComputeClient
 from opendde_harness.tracing import trace
 
 ProgressCallback = Callable[[TaskSnapshot], Awaitable[None] | None]
-POST_REFOLD_POOL_MULTIPLIER = 4
+POST_REFOLD_POOL_MULTIPLIER = 2
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +98,7 @@ class DesignPhaseRunner(Protocol):
         config: WorkflowConfig,
         cycle: int,
         candidates: list[Candidate],
-        best: Candidate | None,
+        parent: dict[str, Any] | None,
         analysis: Any,
         quality: QualityBatchOutput | None,
     ) -> Any: ...
@@ -145,12 +145,14 @@ class _RunState:
     cycle_overrides: dict[str, Any] = field(default_factory=dict)
     best: Candidate | None = None
     pending_speculation: _DesignSpeculation | None = None
+    pending_memory_task: asyncio.Task[Any] | None = None
     no_improvement_streak: int = 0
     previous_skill_id: str | None = None
     total_scored_candidates: int = 0
     search_history: list[dict[str, Any]] = field(default_factory=list)
     last_candidates: list[Candidate] = field(default_factory=list)
     survivors: list[Candidate] = field(default_factory=list)
+    cycle_fold_seeds: dict[int, list[int]] = field(default_factory=dict)
 
 
 class DesignOrchestrator:
@@ -247,8 +249,10 @@ class DesignOrchestrator:
                         run_span=run_span,
                     )
                     if not running:
+                        await self._drain_pending_memory(run_state)
                         return run_state.snapshot
 
+                await self._drain_pending_memory(run_state)
                 terminal, final_selection = await self._terminal_selection(
                     run_state,
                     task_id,
@@ -270,6 +274,7 @@ class DesignOrchestrator:
                 await self._notify(run_state.snapshot, on_progress)
                 return run_state.snapshot
             except Exception as exc:
+                await self._drain_pending_memory(run_state, suppress_errors=True)
                 self._flush_event(failed=True, error=str(exc))
                 if stop_event.is_set():
                     run_state.snapshot = run_state.snapshot.model_copy(update={"status": TaskState.STOPPED})
@@ -282,6 +287,8 @@ class DesignOrchestrator:
                 run_span.set(run_span_attributes(snapshot=run_state.snapshot, config=config)).error(exc).checkpoint()
                 await self._notify(run_state.snapshot, on_progress)
                 raise
+            finally:
+                await self._drain_pending_memory(run_state, suppress_errors=True)
 
     async def _publish_fold_result(
         self,
@@ -345,11 +352,18 @@ class DesignOrchestrator:
         initial_payloads = [item for item in config.initial_candidates if is_materialized(item)]
         if initial_payloads:
             self._event("initial_fold")
+            initial_seeds = self._resolve_cycle_fold_seeds(
+                run_state,
+                config,
+                cycle=-1,
+                phase="initial",
+            )
             initial_scored = await self._fold_cycle(
                 task_id,
                 config,
                 initial_payloads,
                 stop_event=stop_event,
+                seeds=initial_seeds,
             )
             run_state.total_scored_candidates += sum(
                 self._is_scored_candidate(candidate) for candidate in initial_scored
@@ -523,10 +537,17 @@ class DesignOrchestrator:
             config.candidates_per_cycle = int(run_state.cycle_overrides["num_sequences"])
         if config.population_size != previous_capacity:
             run_state.survivors = population.update([]).survivors
+        cycle_fold_seeds = self._resolve_cycle_fold_seeds(
+            run_state,
+            config,
+            cycle=run_state.cycle,
+            phase="search",
+        )
         effective_parameters = {
             **cycle_parameters(config),
             "parent_fitness_temperature": parent_sampler.temperature(run_state.cycle),
             "schedule_index": stage_index(config, run_state.cycle),
+            "fold_seeds": cycle_fold_seeds,
         }
         self._event("cycle_config")
         self._flush_event(output_payload={"cycle": run_state.cycle, **effective_parameters})
@@ -541,11 +562,8 @@ class DesignOrchestrator:
         admitted: list[Candidate] = []
         cycle_best: Candidate | None = None
         design = None
-        global_best_improved = False
         selected_parent_payload: dict[str, Any] | None = None
         previous_best = run_state.best
-        no_improvement_streak_before = run_state.no_improvement_streak
-        population_size_before = len(population.candidates)
         population_actions: dict[str, str] = {}
         cycle_retry_safe = True
         try:
@@ -607,6 +625,7 @@ class DesignOrchestrator:
                 output_payload={"parents": run_state.parents},
             )
             if design is None:
+                await self._drain_pending_memory(run_state)
                 self._event("design")
                 design = await self._phases.design_cycle(
                     config, run_state.cycle, analysis, run_state.parents, run_state.best
@@ -619,6 +638,7 @@ class DesignOrchestrator:
                     config,
                     design.fold_candidates,
                     stop_event=stop_event,
+                    seeds=cycle_fold_seeds,
                 ),
                 name=f"protein-fold-{task_id}-{run_state.cycle}",
             )
@@ -629,6 +649,7 @@ class DesignOrchestrator:
                 best=run_state.best,
                 population=population.candidates,
                 parent_sampler=parent_sampler,
+                preceding_memory_task=run_state.pending_memory_task,
             )
             try:
                 cycle_candidates = await fold_task
@@ -720,10 +741,8 @@ class DesignOrchestrator:
             cycle_best = self._best(admitted, config)
             run_state.best = self._best(run_state.survivors, config)
             if run_state.best is not None and self._is_better(run_state.best, previous_best, config):
-                global_best_improved = True
                 run_state.no_improvement_streak = 0
             else:
-                global_best_improved = False
                 run_state.no_improvement_streak += 1
             self._update_recurring_offenders(
                 cycle_candidates,
@@ -893,7 +912,7 @@ class DesignOrchestrator:
                         config,
                         run_state.cycle,
                         cycle_candidates,
-                        run_state.best,
+                        selected_parent_payload,
                         analysis,
                         quality,
                     )
@@ -922,43 +941,23 @@ class DesignOrchestrator:
                     else str(reflection)
                 )
         self._event("memory")
-        insights = []
-        if reflection is not None:
-            insights = [config.metadata.get("reflection", "")]
         selected_skill_id = design.selected_skill_id if design is not None else None
-        case_triggers = self._case_triggers(
-            should_reflect=should_reflect,
-            global_best_improved=global_best_improved,
-            previous_skill_id=run_state.previous_skill_id,
-            selected_skill_id=selected_skill_id,
-            no_improvement_streak=run_state.no_improvement_streak,
-            candidates=cycle_candidates,
-        )
-        if case_triggers:
-            await self._memory.record(
-                task_id,
-                run_state.cycle,
-                config.target,
-                build_design_case_v2(
+        native = getattr(self._memory, "record_native_cycle", None)
+        if native and cycle_candidates:
+            await self._drain_pending_memory(run_state)
+            parent = dict(selected_parent_payload or {})
+            if parent and not parent.get("sequence"):
+                parent["sequence"] = "".join((parent.get("chains") or {}).values())
+            run_state.pending_memory_task = asyncio.create_task(
+                native(
                     task_id=task_id,
-                    config=config,
                     cycle=run_state.cycle,
-                    triggers=case_triggers,
-                    candidates=cycle_candidates,
-                    population=population.candidates,
-                    population_size_before=population_size_before,
-                    population_actions=population_actions,
-                    admitted_ids={item.candidate_id for item in admitted},
-                    selected_parent=selected_parent_payload,
-                    previous_global_best=previous_best,
-                    best=run_state.best,
-                    working_parent=working_parent.candidate,
-                    selected_skill_id=selected_skill_id,
-                    no_improvement_streak_before=no_improvement_streak_before,
-                    no_improvement_streak=run_state.no_improvement_streak,
+                    config=config.model_copy(deep=True),
+                    parent=parent or None,
+                    candidates=list(cycle_candidates),
+                    skill_id=selected_skill_id,
                 ),
-                insights,
-                finalize=should_reflect,
+                name=f"protein-memory-{task_id}-{run_state.cycle}",
             )
         run_state.previous_skill_id = selected_skill_id or run_state.previous_skill_id
         self._event("trajectory")
@@ -1000,6 +999,7 @@ class DesignOrchestrator:
         terminal = list(run_state.last_candidates)
         post_refold_error: str | None = None
         post_filter_error: str | None = None
+        post_refold_seeds: list[int] | None = None
         if config.post_filter_enabled:
             self._event("post_refold")
             try:
@@ -1012,6 +1012,7 @@ class DesignOrchestrator:
                     ]
                     if not foldable:
                         raise ValueError("SolubleMPNN produced no eligible groups to refold")
+                    post_refold_seeds = self._resolve_post_refold_seeds(run_state, config)
                     submission = await self._compute.submit_fold(
                         FoldRequest(
                             task_id=task_id,
@@ -1019,6 +1020,7 @@ class DesignOrchestrator:
                             backend="opendde",
                             options={
                                 **config.fold_options,
+                                "seeds": post_refold_seeds,
                                 "target_chains": (config.target_chains or config.fold_options.get("target_chains", {})),
                                 "objective_key": config.objective_key,
                                 "post_refold": True,
@@ -1028,11 +1030,16 @@ class DesignOrchestrator:
                     )
                     folded = await self._compute.wait_fold(
                         submission.job_id,
+                        timeout=None,
                         poll_interval=self._fold_poll_interval,
                         stop_event=stop_event,
                     )
                     refolded = self._read_candidates(folded.result or {}, config)
-                    terminal = self._merge_post_refold_candidates(refolded, terminal)
+                    terminal = self._merge_post_refold_candidates(
+                        refolded,
+                        terminal,
+                        post_refold_seeds=post_refold_seeds,
+                    )
                     with trace.span("protein_design.cycle", kind="protein_design") as refold_span:
                         await self._publish_fold_result(
                             refold_span,
@@ -1076,7 +1083,11 @@ class DesignOrchestrator:
                 if stop_event.is_set():
                     raise RuntimeError("Task stopped before post-filter")
                 shortlist = shortlist_candidates(
-                    eligible, top_k=config.post_filter_top_k, minimize=config.minimize, design_type=config.design_type
+                    eligible,
+                    top_k=config.post_filter_top_k,
+                    minimize=config.minimize,
+                    design_type=config.design_type,
+                    shortlist_limit=config.post_filter_shortlist_size,
                 )
                 post_filter = await self._phases.post_filter_run(config, shortlist, analysis)
                 if stop_event.is_set():
@@ -1130,6 +1141,8 @@ class DesignOrchestrator:
                 "candidate_source": "trajectory_mpnn" if config.post_filter_enabled else "terminal",
             }
         )
+        if post_refold_seeds is not None:
+            final_selection["post_refold_seeds"] = list(post_refold_seeds)
         if config.post_filter_enabled:
             final_selection["structure_artifacts"] = await self._persist_candidate_structures(
                 run_span,
@@ -1177,8 +1190,35 @@ class DesignOrchestrator:
             and math.isfinite(record["objective"])
         ]
         retained.sort(key=lambda record: float(record["objective"]), reverse=not config.minimize)
+        cap = config.post_refold_pool_multiplier * max(int(config.post_filter_top_k), 1)
+        chosen: list[dict[str, Any]] = []
+        chosen_ids: set[str] = set()
+        # Pass 1: prefer sequence-diverse parents (< 90% identity) so one cluster cannot monopolize MPNN slots.
+        for record in retained:
+            if len(chosen) >= cap:
+                break
+            seq = str(record.get("sequence") or "")
+            if seq and any(
+                sum(a == b for a, b in zip(seq, str(other.get("sequence") or "")))
+                / max(len(seq), len(str(other.get("sequence") or "")))
+                >= 0.9
+                for other in chosen
+                if other.get("sequence")
+            ):
+                continue
+            chosen.append(record)
+            chosen_ids.add(record["candidate_id"])
+        # Pass 2: fill any remaining slots best-first.
+        if len(chosen) < cap:
+            for record in retained:
+                if len(chosen) >= cap:
+                    break
+                if record["candidate_id"] in chosen_ids:
+                    continue
+                chosen.append(record)
+                chosen_ids.add(record["candidate_id"])
         pool = []
-        for record in retained[: POST_REFOLD_POOL_MULTIPLIER * max(int(config.post_filter_top_k), 1)]:
+        for record in chosen:
             metadata = {**(record.get("metadata") or {}), "post_refold_success": False}
             for key in ("parent_id", "skill_id", "cycle", "population_action", "chains"):
                 if key in record:
@@ -1197,6 +1237,8 @@ class DesignOrchestrator:
     def _merge_post_refold_candidates(
         refolded: list[Candidate],
         source: list[Candidate],
+        *,
+        post_refold_seeds: list[int] | None = None,
     ) -> list[Candidate]:
         source_by_id = {candidate.candidate_id: candidate for candidate in source}
         refolded_by_id: dict[str, Candidate] = {}
@@ -1218,13 +1260,19 @@ class DesignOrchestrator:
                 )
             else:
                 fresh_success = candidate.metadata.get("success", candidate.objective is not None)
-                candidate.metadata = {
+                merged_metadata = {
                     **previous.metadata,
                     **candidate.metadata,
                     "success": fresh_success,
                     "post_refold_success": bool(fresh_success),
                     "pre_refold_structure_path": previous.structure_path,
                 }
+                if previous.metadata.get("fold_seeds") is not None:
+                    merged_metadata["search_fold_seeds"] = list(previous.metadata["fold_seeds"])
+                if post_refold_seeds is not None:
+                    merged_metadata["post_refold_seeds"] = list(post_refold_seeds)
+                    merged_metadata["fold_seeds"] = list(post_refold_seeds)
+                candidate.metadata = merged_metadata
             merged.append(candidate)
         return merged
 
@@ -1234,23 +1282,26 @@ class DesignOrchestrator:
         config: WorkflowConfig,
         task_id: str,
     ) -> None:
-        for candidate in candidates:
+        semaphore = asyncio.Semaphore(16)
+
+        async def _compute_one(candidate: Candidate) -> None:
             candidate.metrics.pop("binder_rmsd", None)
             if not candidate.metadata.get("post_refold_success"):
-                continue
+                return
             try:
                 reference = candidate.metadata.get("pre_refold_structure_path")
                 if not reference or not candidate.structure_path:
                     raise ValueError("Pre-refold or refold structure unavailable")
-                evidence = await self._compute.pose_rmsd(
-                    {
-                        "task_id": task_id,
-                        "reference_path": reference,
-                        "mobile_path": candidate.structure_path,
-                        "target_chain_ids": config.target_chain_ids,
-                        "binder_chain_ids": list(config.binder_chains),
-                    }
-                )
+                async with semaphore:
+                    evidence = await self._compute.pose_rmsd(
+                        {
+                            "task_id": task_id,
+                            "reference_path": reference,
+                            "mobile_path": candidate.structure_path,
+                            "target_chain_ids": config.target_chain_ids,
+                            "binder_chain_ids": list(config.binder_chains),
+                        }
+                    )
                 rmsd = float(evidence["rmsd"])
                 if not math.isfinite(rmsd) or rmsd < 0:
                     raise ValueError("Invalid binder RMSD")
@@ -1258,6 +1309,8 @@ class DesignOrchestrator:
                 candidate.metadata["binder_rmsd_evidence"] = {"available": True, **evidence}
             except Exception as exc:
                 candidate.metadata["binder_rmsd_evidence"] = {"available": False, "error": str(exc)}
+
+        await asyncio.gather(*(_compute_one(candidate) for candidate in candidates))
 
     @staticmethod
     def _post_filter_eligible(candidate: Candidate) -> bool:
@@ -1359,7 +1412,11 @@ class DesignOrchestrator:
         output = PostFilterAgentOutput.model_validate(value)
         by_id = {candidate.candidate_id: candidate for candidate in eligible}
         shortlist = shortlist_candidates(
-            eligible, top_k=config.post_filter_top_k, minimize=config.minimize, design_type=config.design_type
+            eligible,
+            top_k=config.post_filter_top_k,
+            minimize=config.minimize,
+            design_type=config.design_type,
+            shortlist_limit=config.post_filter_shortlist_size,
         )
         shortlisted_ids = {item.candidate_id for item in shortlist}
         decisions = output.decisions
@@ -1445,6 +1502,7 @@ class DesignOrchestrator:
         best: Candidate | None,
         population: list[Candidate],
         parent_sampler: ParentSampler,
+        preceding_memory_task: asyncio.Task[Any] | None = None,
     ) -> _DesignSpeculation | None:
         """Prepare cycle N+1 while cycle N folds, without mutating live config."""
         next_cycle = cycle + 1
@@ -1479,6 +1537,7 @@ class DesignOrchestrator:
                     analysis,
                     [parent],
                     speculative_best,
+                    preceding_memory_task=preceding_memory_task,
                 ),
                 name=f"protein-design-speculation-{next_cycle}",
             )
@@ -1501,6 +1560,8 @@ class DesignOrchestrator:
         analysis: Any,
         parents: list[dict[str, Any]],
         best: Candidate | None,
+        *,
+        preceding_memory_task: asyncio.Task[Any] | None = None,
     ) -> Any:
         """Trace concurrent Design without replacing the foreground Fold phase."""
         started_at = time.perf_counter()
@@ -1511,6 +1572,10 @@ class DesignOrchestrator:
             summary=f"preparing cycle {cycle} while the current batch folds",
         )
         try:
+            # Wait for the prior cycle's background memory write without linking
+            # cancellation so discarding speculation never aborts persistence.
+            if preceding_memory_task is not None and not preceding_memory_task.done():
+                await asyncio.wait({preceding_memory_task})
             result = await self._phases.design_cycle(
                 config,
                 cycle,
@@ -1602,12 +1667,80 @@ class DesignOrchestrator:
         except BaseException:
             pass
 
+    @staticmethod
+    async def _drain_pending_memory(run_state: _RunState, *, suppress_errors: bool = False) -> None:
+        task = run_state.pending_memory_task
+        if task is None:
+            return
+        run_state.pending_memory_task = None
+        if suppress_errors:
+            try:
+                await task
+            except BaseException:
+                logger.warning("background memory write failed during cleanup", exc_info=True)
+            return
+        await task
+
     def _event(self, name: str) -> None:
         """Finish the previous phase and start ``name`` without blocking the loop."""
         self._flush_event()
         state = self._require_progress_state()
         state.pending_phase = (name, time.perf_counter())
         self._emit_event(name, ProgressStatus.STARTED)
+
+    @staticmethod
+    def _resolve_cycle_fold_seeds(
+        run_state: _RunState,
+        config: WorkflowConfig,
+        *,
+        cycle: int,
+        phase: str,
+    ) -> list[int]:
+        """Select per-cycle fold seeds, keeping retries consistent and rotating across cycles."""
+        cached = run_state.cycle_fold_seeds.get(cycle)
+        if cached is not None:
+            return list(cached)
+        base_seeds = config.fold_options.get("seeds")
+        rotate = bool(config.fold_options.get("rotate_seeds", True))
+        used = {seed for seeds in run_state.cycle_fold_seeds.values() for seed in seeds}
+        resolved = derive_fold_seeds(
+            base_seeds,
+            task_seed=config.seed,
+            cycle=cycle,
+            phase=phase,
+            rotate=rotate,
+            avoid=used,
+        )
+        run_state.cycle_fold_seeds[cycle] = list(resolved)
+        return list(resolved)
+
+    @staticmethod
+    def _resolve_post_refold_seeds(
+        run_state: _RunState,
+        config: WorkflowConfig,
+    ) -> list[int]:
+        """Select held-out terminal post-refold seeds disjoint from all search-cycle seeds."""
+        used = {seed for seeds in run_state.cycle_fold_seeds.values() for seed in seeds}
+        explicit = config.fold_options.get("post_refold_seeds")
+        if explicit is not None:
+            return derive_fold_seeds(
+                explicit,
+                task_seed=config.seed,
+                cycle=None,
+                phase="post_refold",
+                rotate=False,
+                avoid=used,
+            )
+        base_seeds = config.fold_options.get("seeds")
+        rotate = bool(config.fold_options.get("rotate_seeds", True))
+        return derive_fold_seeds(
+            base_seeds,
+            task_seed=config.seed,
+            cycle=None,
+            phase="post_refold",
+            rotate=rotate,
+            avoid=used,
+        )
 
     async def _fold_cycle(
         self,
@@ -1616,17 +1749,21 @@ class DesignOrchestrator:
         candidates: list[dict[str, Any]],
         *,
         stop_event: asyncio.Event | None = None,
+        seeds: list[int] | None = None,
     ) -> list[Candidate]:
+        fold_options = {
+            **config.fold_options,
+            "target_chains": (config.target_chains or config.fold_options.get("target_chains", {})),
+            "objective_key": config.objective_key,
+        }
+        if seeds is not None:
+            fold_options["seeds"] = list(seeds)
         submission = await self._compute.submit_fold(
             FoldRequest(
                 task_id=task_id,
                 candidates=candidates,
                 backend="opendde",
-                options={
-                    **config.fold_options,
-                    "target_chains": (config.target_chains or config.fold_options.get("target_chains", {})),
-                    "objective_key": config.objective_key,
-                },
+                options=fold_options,
                 placement=config.placement,
             )
         )
@@ -1635,11 +1772,15 @@ class DesignOrchestrator:
             poll_interval=self._fold_poll_interval,
             stop_event=stop_event,
         )
-        return self._require_scored_fold_batch(
+        scored = self._require_scored_fold_batch(
             self._read_candidates(folded.result or {}, config),
             expected_count=len(candidates),
             backend="opendde",
         )
+        if seeds is not None:
+            for candidate in scored:
+                candidate.metadata.setdefault("fold_seeds", list(seeds))
+        return scored
 
     def _flush_event(
         self,
@@ -1788,52 +1929,74 @@ class DesignOrchestrator:
         selected_parent: dict[str, Any] | None,
         recurring_offenders: dict[str, int],
     ) -> str:
+        def gate_summary(candidate: Candidate) -> dict[str, Any]:
+            evidence = candidate.metadata.get("gate_evidence") or {}
+            passed = candidate.metadata.get("gate_passed")
+            if passed is None:
+                passed = candidate.metrics.get("gate_passed")
+            result = {"passed": bool(passed) if passed is not None else None}
+            for key in (
+                "reason",
+                "cdr3_gate_passed",
+                "cdr_contact_fraction_gate_passed",
+                "cdr_contact_fraction",
+                "cdr_contact_fraction_threshold",
+                "cdr3_epitope_contacts",
+                "num_contacted_hotspots",
+                "num_missed_hotspots",
+                "epitope_gate_skipped",
+                "epitope_gate_skip_reason",
+            ):
+                if key in evidence and evidence[key] is not None:
+                    value = evidence[key]
+                    result[key] = round(value, 4) if isinstance(value, float) else value
+            if "framework_contact_residue_ids" in evidence:
+                result["framework_contact_count"] = len(evidence["framework_contact_residue_ids"])
+            return result
+
+        def candidate_summary(candidate: Candidate | None) -> dict[str, Any] | None:
+            if candidate is None:
+                return None
+            return {"id": candidate.candidate_id, "objective": candidate.objective, "gate": gate_summary(candidate)}
+
         parent_objective = selected_parent.get("objective") if selected_parent is not None else None
         candidate_changes = {}
         for candidate in candidates:
             if candidate.objective is None or parent_objective is None:
-                status = "unknown"
-                delta = None
+                status, delta = "unknown", None
             else:
                 delta = float(candidate.objective) - float(parent_objective)
                 improved = delta < 0 if config.minimize else delta > 0
                 status = "improved" if improved else ("unchanged" if delta == 0 else "worsened")
             candidate_changes[candidate.candidate_id] = {
                 "objective": candidate.objective,
-                "parent_objective": parent_objective,
                 "delta": delta,
                 "status": status,
+                "gate": gate_summary(candidate),
             }
-        working_evidence = working_parent.metadata.get("gate_evidence", {}) if working_parent is not None else {}
+        offenders = sorted(recurring_offenders.items(), key=lambda item: (-item[1], item[0]))[:5]
         return json.dumps(
             {
                 "objective_key": config.objective_key,
                 "minimize": config.minimize,
-                "working_parent": (
-                    {
-                        "candidate": working_parent.model_dump(mode="json"),
-                        "violation_count": len(working_evidence.get("framework_contact_residue_ids", [])),
-                        "violations": working_evidence.get(
-                            "framework_contact_residue_ids",
-                            [],
-                        ),
-                    }
-                    if working_parent
-                    else None
-                ),
-                "population_size": len(population),
-                "population_best": (population[0].model_dump(mode="json") if population else None),
-                "candidate_gate_evidence": {
-                    candidate.candidate_id: {
-                        **(candidate.metadata.get("gate_evidence") or {}),
-                        "gate_passed": candidate.metadata.get("gate_passed", candidate.metrics.get("gate_passed")),
-                    }
-                    for candidate in candidates
+                "comparison_parent": {
+                    "id": selected_parent.get("candidate_id") if selected_parent else None,
+                    "objective": parent_objective,
                 },
+                "working_parent": candidate_summary(working_parent),
+                "population_size": len(population),
+                "population_best": candidate_summary(DesignOrchestrator._best(population, config)),
                 "candidate_changes": candidate_changes,
-                "recurring_offenders": recurring_offenders,
+                "recurring_offenders": dict(offenders),
+                "recurring_offenders_omitted": max(0, len(recurring_offenders) - len(offenders)),
+                "recurring_offender_position_semantics": "zero_based_chain_sequence",
+                "guidance": "Objective improvement does not override gate failure. "
+                "Framework contacts are observations, not an instruction to mutate fixed residues. "
+                "Unknown or skipped gates are not evidence of passing. "
+                "Full contact lists and structures remain in candidate records.",
             },
             ensure_ascii=False,
+            separators=(",", ":"),
         )
 
     @classmethod
@@ -1892,34 +2055,6 @@ class DesignOrchestrator:
                 key = f"{chain}:{position}"
                 recurring[key] = recurring.get(key, 0) + 1
 
-    @staticmethod
-    def _case_triggers(
-        *,
-        should_reflect: bool,
-        global_best_improved: bool,
-        previous_skill_id: str | None,
-        selected_skill_id: str | None,
-        no_improvement_streak: int,
-        candidates: list[Candidate],
-    ) -> list[str]:
-        triggers = []
-        if should_reflect:
-            triggers.append("reflection")
-        if global_best_improved:
-            triggers.append("global_best_improvement")
-        if previous_skill_id is not None and selected_skill_id != previous_skill_id:
-            triggers.append("workflow_transition")
-        if (
-            no_improvement_streak
-            and selected_skill_id in {"cdr-full-redesign", "minibinder-full-redesign"}
-            and previous_skill_id != selected_skill_id
-        ):
-            triggers.append("stagnation_redesign")
-        passed = sum(DesignOrchestrator._passes_gate(item) for item in candidates)
-        if candidates and 0 < passed < len(candidates):
-            triggers.append("mixed_gate_outcome")
-        return triggers
-
     async def _persist_candidate_structures(
         self,
         cycle_span: Any,
@@ -1929,26 +2064,39 @@ class DesignOrchestrator:
         target_chain_ids: list[str],
         binder_chain_ids: list[str],
     ) -> dict[str, str]:
-        structures: dict[str, str] = {}
-        for candidate in candidates:
+        semaphore = asyncio.Semaphore(16)
+
+        async def _read_one(candidate: Candidate) -> Any:
             if not candidate.structure_path:
-                continue
-            try:
-                structure = await self._compute.read_structure(
+                return None
+            async with semaphore:
+                return await self._compute.read_structure(
                     candidate.structure_path,
                     task_id=task_id,
                 )
+
+        fetched = await asyncio.gather(*(_read_one(candidate) for candidate in candidates), return_exceptions=True)
+        structures: dict[str, str] = {}
+        for candidate, outcome in zip(candidates, fetched, strict=True):
+            if outcome is None:
+                continue
+            if isinstance(outcome, Exception):
+                candidate.metadata["structure_artifact_error"] = str(outcome)
+                continue
+            if isinstance(outcome, BaseException):
+                raise outcome
+            try:
                 artifact_path = attach_artifact(
                     cycle_span,
                     "protein_design.structure",
                     {
                         "candidate_id": candidate.candidate_id,
-                        "filename": structure.filename,
-                        "format": structure.format,
-                        "byte_count": structure.byte_count,
+                        "filename": outcome.filename,
+                        "format": outcome.format,
+                        "byte_count": outcome.byte_count,
                         "target_chain_ids": target_chain_ids,
                         "binder_chain_ids": binder_chain_ids,
-                        "text": structure.text,
+                        "text": outcome.text,
                     },
                     label=f"candidate-{candidate.candidate_id}",
                 )

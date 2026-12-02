@@ -21,10 +21,10 @@
     "lint:rpc": "node scripts/gen-rpc-types.mjs --check"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "0.85.1",
-    "@earendil-works/pi-tui": "0.85.1",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0",
     "chalk": "^5.6.2",
-    "pi-codex-compact": "git+https://github.com/mrzzmrzz/pi-codex-compact.git#f34c1ab92eee9051d5fa983f27199760ec284865"
+    "pi-codex-compact": "git+https://github.com/mrzzmrzz/pi-codex-compact.git#73c78388380b08fea65fbae0b6b85f30c47e6df4"
   },
   "devDependencies": {
     "@eslint/js": "^9",

@@ -91,16 +91,16 @@ until they exit; subsequent starts use the updated release. Run
 After the publisher has uploaded the image, pull it on the compute host before creating a local deployment:
 
 ```bash
-docker pull aurekaresearch/opendde-harness:v1
-export OPENDDE_HARNESS_COMPUTE_IMAGE=aurekaresearch/opendde-harness:v1
+docker pull aurekaresearch/opendde-harness:v2
+export OPENDDE_HARNESS_COMPUTE_IMAGE=aurekaresearch/opendde-harness:v2
 ddeharness onboard
 ```
 
-Use this reference or another trusted image with the same environment contract. The default image is `aurekaresearch/opendde-harness:v1`. Environment versions are independent of Harness versions; a client release reuses the image when its required environment has not changed.
+Use this reference or another trusted image with the same environment contract (`cu128-torch271-opendde-v2`). The default image is `aurekaresearch/opendde-harness:v2`. Environment versions are independent of Harness versions; a client release reuses the image when its required environment has not changed.
 
 Onboarding reuses local images and pulls missing ones for `linux/amd64`; it never builds an image or falls back to building after a pull failure. Existing containers retain their image. Private registries may require `docker login`.
 
-The compute host needs a local Docker daemon, compatible NVIDIA drivers and NVIDIA Container Toolkit for GPU use. The image contains only runtime dependencies and tool binaries. Onboarding prepares a code snapshot from the installed release and pinned upstream archives, and prepares or verifies OpenDDE, SolubleMPNN, ESM2 650M and common data. Code and Harness tool weights are mounted read-only at `/workspace` and `/weights`; in local folding mode OpenDDE data is mounted read-only at `/opendde`, or under `/weights` when it is stored inside the Harness weights root. The image contains no model choices or checkpoint paths; the code supplies them when launching a tool.
+The compute host needs a local Docker daemon, compatible NVIDIA drivers and NVIDIA Container Toolkit for GPU use. The image contains runtime dependencies, tool binaries, and the released OpenDDE `v2.0.0` codebase at `/opt/opendde` (`STRUCTPRED_OPENDDE_CODE_DIR=/opt/opendde`). Onboarding prepares a host code snapshot from the installed release plus pinned LigandMPNN and PLIP archives, and prepares or verifies the unified OpenDDE `opendde_v2.pt` checkpoint, common data, SolubleMPNN, and ESM2 650M weights. Host code and Harness tool weights are mounted read-only at `/workspace` and `/weights`; in local folding mode OpenDDE data is mounted read-only at `/opendde`, or under `/weights` when it is stored inside the Harness weights root. The image contains no model weights or checkpoint paths; the code supplies them when launching a tool.
 
 Code snapshots live under `runtime-code/` in the Harness weights root
 (`~/.cache/opendde-harness/runtime-code/`, or under `OPENDDE_HARNESS_WEIGHTS_DIR`) by
@@ -114,7 +114,7 @@ release starts its own container when a task needs it (see the
 [container lifecycle](onboarding.md#container-lifecycle)). For development,
 set `OPENDDE_HARNESS_COMPUTE_SOURCE_DIR` to a prepared checkout.
 
-The pinned upstream sources (OpenDDE, LigandMPNN, PLIP) are downloaded as archives from `codeload.github.com` with a per-source progress display. Each archive is cached by revision under `runtime-code/sources/`, and a new snapshot reuses the cached archive or the verified sources of a previous snapshot, so a client update downloads again only when a pinned revision changes. If GitHub is slow or unreachable, set `https_proxy` (the downloader honours it) or pass `--upstream-dir DIR` to `ddeharness compute prepare`, where `DIR` holds local Git checkouts at the pinned revisions.
+The pinned host upstream sources (LigandMPNN, PLIP) are downloaded as archives from `codeload.github.com` with a per-source progress display (OpenDDE v2 code is already bundled in `/opt/opendde` inside the compute image). Each archive is cached by revision under `runtime-code/sources/`, and a new snapshot reuses the cached archive or the verified sources of a previous snapshot, so a client update downloads again only when a pinned revision changes. If GitHub is slow or unreachable, set `https_proxy` (the downloader honours it) or pass `--upstream-dir DIR` to `ddeharness compute prepare`, where `DIR` holds local Git checkouts at the pinned revisions.
 
 For remote services, see [onboarding](onboarding.md#connect-to-existing-service). Ordinary users do not need the `docker/` directory; it contains only [maintainer build inputs](../docker/README.md).
 
@@ -125,11 +125,11 @@ If Docker Hub is unreachable, obtain an owner-approved alternative registry refe
 For offline transfer, the publisher exports the tested image:
 
 ```bash
-docker save --output opendde-harness.tar aurekaresearch/opendde-harness:v1
-sha256sum opendde-harness.tar
+docker save aurekaresearch/opendde-harness:v2 | gzip > opendde-harness-v2.tar.gz
+sha256sum opendde-harness-v2.tar.gz
 ```
 
-Transfer the archive, verify its checksum against the publisher's trusted value, then run `docker load --input opendde-harness.tar` on the compute host and set `OPENDDE_HARNESS_COMPUTE_IMAGE` to the loaded reference before onboarding. Transfer the matching code snapshot and weights directory separately; the image archive contains neither. Point `OPENDDE_HARNESS_CODE_CACHE` at the transferred cache parent so the installed release can verify and reuse its snapshot offline. A local tag alone is not proof of provenance.
+Transfer the archive, verify its checksum against the publisher's trusted value, then run `docker load --input opendde-harness-v2.tar.gz` on the compute host and set `OPENDDE_HARNESS_COMPUTE_IMAGE=aurekaresearch/opendde-harness:v2` before onboarding. Transfer the matching code snapshot and weights directory separately; the image archive contains OpenDDE v2 code at `/opt/opendde`, not Harness source or model weights. Point `OPENDDE_HARNESS_CODE_CACHE` at the transferred cache parent so the installed release can verify and reuse its snapshot offline. A local tag alone is not proof of provenance.
 
 ## Download model assets
 
@@ -149,7 +149,7 @@ Two roots, following OpenDDE's own convention:
 
 ```text
 ~/.cache/opendde/                      OpenDDE data (OPENDDE_ROOT_DIR); local folding only
-  checkpoint/opendde_abag.pt
+  checkpoint/opendde_v2.pt
   common/
     components.cif
     components.cif.rdkit_mol.pkl
@@ -167,8 +167,8 @@ Each root is resolved in the same order: the directory saved by onboarding, the 
 Options:
 
 - `--mode api`: prepare ESM2 650M and SolubleMPNN without OpenDDE weights/common data (the default without a configured folding mode).
-- `--mode local`: also prepare OpenDDE weights/common data for local CPU/CUDA inference.
-- `--checkpoint opendde.pt`: prepare the general checkpoint instead of the antibody-antigen default `opendde_abag.pt`; local mode only.
+- `--mode local`: check the supplied v2 checkpoint and prepare common data for local inference.
+- Place the release candidate’s `opendde_v2.pt` in the checkpoint directory before running local preparation.
 - `--download-workers 1`: download serially; supported range 1–4, default 2.
 - `--code-only` / `--assets-only`: prepare only the runtime code snapshot, or only the weights. Without either, both are prepared.
 

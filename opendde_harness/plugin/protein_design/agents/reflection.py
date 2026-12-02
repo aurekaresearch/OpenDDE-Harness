@@ -101,8 +101,8 @@ class StructureEpitopeAnalysis(BaseModel):
 class EvidenceSection(BaseModel):
     available: bool
     summary: str
-    evidence: List[str] = Field(default_factory=list)
-    constraints: List[str] = Field(default_factory=list)
+    evidence: List[str] = Field(default_factory=list, max_length=4)
+    constraints: List[str] = Field(default_factory=list, max_length=4)
 
 
 class NextCycleRecommendation(BaseModel):
@@ -112,59 +112,23 @@ class NextCycleRecommendation(BaseModel):
     evidence_basis: str
     confidence: Literal["high", "medium", "low"]
     mutation_budget: Optional[str] = None
-    constraints: List[str] = Field(default_factory=list)
+    constraints: List[str] = Field(default_factory=list, max_length=4)
 
 
-class ReflectOutput(BaseModel):
+class ReflectionAdvice(BaseModel):
     """Structured reflection consumed by the next design cycle."""
 
-    performance_summary: PerformanceSummary
-    successful_patterns: List[PatternGroup] = Field(default_factory=list)
-    failure_patterns: List[PatternGroup] = Field(default_factory=list)
-    structure_and_epitope: StructureEpitopeAnalysis
+    successful_patterns: List[PatternGroup] = Field(default_factory=list, max_length=3)
+    failure_patterns: List[PatternGroup] = Field(default_factory=list, max_length=3)
     sequence_plausibility: EvidenceSection
     developability: EvidenceSection
     search_trajectory_analysis: EvidenceSection
     evolutionary_tree_analysis: EvidenceSection
-    next_cycle_recommendations: List[NextCycleRecommendation] = Field(default_factory=list)
+    next_cycle_recommendations: List[NextCycleRecommendation] = Field(default_factory=list, max_length=6)
 
     def to_design_directives(self) -> str:
         """Return only compact, actionable evidence for downstream agents."""
-        structure = self.structure_and_epitope
-        lines = ["### DESIGN DIRECTIVES", "CDR_CONTACTS:"]
-        if structure.available and structure.cdr_contacts:
-            for item in structure.cdr_contacts[:6]:
-                metrics = [f"contacts={item.epitope_contact_count}"]
-                if item.mean_interface_plddt is not None:
-                    metrics.append(f"interface_pLDDT={item.mean_interface_plddt:g}")
-                if item.mean_interface_pae is not None:
-                    metrics.append(f"interface_pAE={item.mean_interface_pae:g}")
-                metrics.extend(
-                    [
-                        f"H-bond={item.hydrogen_bonds}",
-                        f"salt-bridge={item.salt_bridges}",
-                        f"hydrophobic={item.hydrophobic_contacts}",
-                    ]
-                )
-                lines.append(f"- {item.cdr} {item.residue_range} | " + " | ".join(metrics))
-        else:
-            lines.append("- unavailable")
-
-        lines.append("INTERFACE_RESIDUES:")
-        if structure.available and structure.interface_residues:
-            for item in structure.interface_residues[:8]:
-                contacts = f" | contacts={','.join(item.target_contacts)}" if item.target_contacts else ""
-                lines.append(f"- {item.action.upper()} {item.residue_anchor}{contacts} | {item.reason}")
-        else:
-            lines.append("- unavailable")
-
-        lines.append("HOTSPOT_COVERAGE:")
-        contacted = structure.hotspot_coverage.contacted if structure.available else []
-        lines.append(f"- CONTACTED {', '.join(contacted) if contacted else 'none observed'}")
-        for item in structure.hotspot_coverage.not_contacted if structure.available else []:
-            nearest = f" | nearest_CDR={item.nearest_cdr_residue}" if item.nearest_cdr_residue else ""
-            distance = f" | distance={item.distance_angstrom:g}A" if item.distance_angstrom is not None else ""
-            lines.append(f"- NOT_CONTACTED {item.hotspot}{nearest}{distance}")
+        lines = ["### DESIGN DIRECTIVES"]
 
         lines.append("PATTERN_EVIDENCE:")
         for item in self.successful_patterns[:3]:
@@ -192,3 +156,25 @@ class ReflectOutput(BaseModel):
                 f"evidence={item.evidence_basis} | confidence={item.confidence}{budget}{constraints}"
             )
         return "\n".join(lines)
+
+
+class ReflectOutput(ReflectionAdvice):
+    """Reader for previously saved full reflection replies."""
+
+    performance_summary: PerformanceSummary
+    structure_and_epitope: StructureEpitopeAnalysis
+
+
+class CycleReflection(BaseModel):
+    """Recorded evidence and agent interpretation have separate provenance."""
+
+    selected_parent: dict
+    objective_key: str
+    candidates: list[dict]
+    interpretation: ReflectionAdvice | MiniBinderReflection
+
+    def to_design_directives(self) -> str:
+        evidence = self.model_dump_json(exclude={"interpretation"})
+        return (
+            f"Recorded cycle evidence:\n{evidence}\nAgent interpretation:\n{self.interpretation.to_design_directives()}"
+        )

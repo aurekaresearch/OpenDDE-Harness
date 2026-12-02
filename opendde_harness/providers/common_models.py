@@ -88,7 +88,7 @@ COMMON_MODELS: dict[str, list[str]] = {
         "groq/qwen/qwen3.6-27b",
     ],
     "deepseek": [
-        "deepseek/deepseek-v4-flash",
+        "deepseek/deepseek-flash",
         "deepseek/deepseek-v4-pro",
     ],
     "minimax": [
