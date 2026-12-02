@@ -48,14 +48,14 @@ No environment activation is needed.
 
 ### Run this branch from source
 
-From the repository root, install the locked dependencies (including prebuilt `protea-mv2` wheels on Linux x86-64 and Apple Silicon) and check the client.
+From the repository root, install the locked dependencies and check the client.
 
 ```bash
 uv sync --locked --python 3.12
 uv run ddeharness --version
 ```
 
-For the quick start below, prefix each `ddeharness` command with `uv run` when working from this checkout. For memory configuration and controller-side search tools, see the [Protea setup guide](opendde_harness/memory_engine/protea/README.md).
+For the quick start below, prefix each `ddeharness` command with `uv run` when working from this checkout.
 
 ### Install from PyPI
 
@@ -173,13 +173,13 @@ structures captured in the client's tracing data. See the [dashboard guide](docs
 
 ## Development & License
 
-See the [repository rules](AGENTS.md) and [compute image build instructions](docker/README.md). Ordinary users consume a prebuilt image; Dockerfiles remain available for publishers and customization. Licensed under [Apache-2.0](LICENSE); see the [Protea third-party notices](opendde_harness/memory_engine/protea/THIRD_PARTY_NOTICES.md). TUI and memory foundations are adapted from Raven, and long-term memory uses the embedded Protea MV2 writer and search engine. Models may have separate terms. Computational results require experimental validation. Model calls and compute may incur costs.
+See the [repository rules](AGENTS.md) and [compute image build instructions](docker/README.md). Ordinary users consume a prebuilt image; Dockerfiles remain available for publishers and customization. Licensed under [Apache-2.0](LICENSE). TUI and memory foundations are adapted from Raven. Models may have separate terms. Computational results require experimental validation. Model calls and compute may incur costs.
 
 ## Citation and Acknowledgements
 
 If you use OpenDDE Harness in your work, please cite this software and the technical report linked above. When using OpenDDE for structure prediction, also cite the [OpenDDE technical report](https://arxiv.org/abs/2607.03787) and follow its citation and acknowledgement guidance. Cite the original methods for other models and tools used in your experiments, including SolubleMPNN and ESM2 when applicable.
 
-We acknowledge Raven, Protea, and the upstream projects listed in the [Protea third-party notices](opendde_harness/memory_engine/protea/THIRD_PARTY_NOTICES.md). Their software and model licenses continue to apply.
+We acknowledge Raven and the upstream open-source projects used by OpenDDE Harness. Their software and model licenses continue to apply.
 
 ## Partnership and Collaboration
 
