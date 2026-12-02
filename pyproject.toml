@@ -49,7 +49,7 @@ dependencies = [
     "biotite==2.0.0",
     "asgiref>=3.8,<4",
     "jsonschema>=4,<5",
-    "protea-mv2==2.0.160+protea.3",
+    "protea-mv2==0.0.1",
 ]
 
 [project.optional-dependencies]
@@ -162,13 +162,6 @@ constraint-dependencies = [
     "python-engineio>=4.13.3",
     "python-dotenv>=1.2.2",
     "starlette>=1.3.1",
-]
-
-[tool.uv.sources]
-protea-mv2 = [
-    { url = "https://github.com/FarmerTao/protea/releases/download/protea-mv2-v2.0.160-protea.3/protea_mv2-2.0.160%2Bprotea.3-cp312-abi3-linux_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
-    { url = "https://github.com/FarmerTao/protea/releases/download/protea-mv2-v2.0.160-protea.3/protea_mv2-2.0.160%2Bprotea.3-cp312-abi3-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin' and platform_machine == 'arm64'" },
-    { git = "https://github.com/FarmerTao/protea.git", tag = "protea-mv2-v2.0.160-protea.3", subdirectory = "src/protea/storage/mv2", marker = "(sys_platform != 'linux' or platform_machine != 'x86_64') and (sys_platform != 'darwin' or platform_machine != 'arm64')" },
 ]
 
 [tool.ruff]
